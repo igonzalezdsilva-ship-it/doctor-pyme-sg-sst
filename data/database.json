@@ -4714,11 +4714,6 @@
       "telefono": "3178901234",
       "fechaIngreso": "2023-01-15",
       "estado": "Activo"
-    },
-    {
-      "id": "trab-vault-test",
-      "companyId": "emp-1792009016839",
-      "nombre": "Prueba Boveda"
     }
   ],
   "perfiles_cargo": [
