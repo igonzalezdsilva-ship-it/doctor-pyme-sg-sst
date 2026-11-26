@@ -1,9 +1,9 @@
 // =============================================================================
 // SERVICE WORKER: DOCTOR PYME SG-SST - PORTAL APP TRABAJADOR
-// Cache-First para estáticos, Network-First para APIs y soporte Offline en campo
+// Network-First para el shell y APIs, con fallback offline resistente a ?v=...
 // =============================================================================
 
-const CACHE_NAME = 'doctor-pyme-v3.6';
+const CACHE_NAME = 'doctor-pyme-v3.7';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -14,6 +14,7 @@ const ASSETS_TO_CACHE = [
   './css/tokens.css',
   './css/styles.css',
   './css/shell.css',
+  './js/app.js',
   './js/shell.js',
   './favicon.svg',
   './assets/app-icon.png',
@@ -39,9 +40,8 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('[SW v2.1] Precargando shell de la aplicación móvil...');
       return cache.addAll(ASSETS_TO_CACHE).catch((err) => {
-        console.warn('[SW v2.1] Precarga parcial:', err);
+        console.warn('[SW v3.7] Precarga parcial:', err);
       });
     })
   );
@@ -54,7 +54,6 @@ self.addEventListener('activate', (event) => {
       return Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
-            console.log('[SW v2.1] Purgando caché obsoleta:', key);
             return caches.delete(key);
           }
         })
@@ -63,21 +62,27 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Interceptor HTTP: Network-First (Garantiza ver actualizaciones de inmediato si hay internet)
+// Interceptor HTTP: Network-First solo para mismo origen
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // 1. Peticiones API: Network-First con fallback a offline
+  // No interceptar recursos de terceros (CDNs como Tailwind, Google Fonts, html2pdf)
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // 1. Peticiones API: Network-First con fallback a caché o JSON offline
   if (url.pathname.startsWith('/api/') || req.method !== 'GET') {
     event.respondWith(
-      fetch(req).catch(() => {
+      fetch(req).catch(async () => {
         if (req.method === 'GET') {
-          return caches.match(req);
+          const cached = await caches.match(req, { ignoreSearch: true });
+          if (cached) return cached;
         }
-        return new Response(JSON.stringify({ 
-          offline: true, 
-          error: 'Sin conexión a internet. Tus registros se sincronizarán al recuperar señal.' 
+        return new Response(JSON.stringify({
+          offline: true,
+          error: 'Sin conexión con el servidor. Tus registros se sincronizarán al recuperar señal.'
         }), {
           status: 503,
           headers: { 'Content-Type': 'application/json' }
@@ -87,8 +92,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Recursos de la aplicación (HTML, JS, CSS, assets): Network-First
-  // Consulta primero al servidor para obtener la última versión; si no hay red, sirve de caché
+  // 2. Recursos propios (HTML, JS, CSS, assets): Network-First con ignoreSearch en fallback
   event.respondWith(
     fetch(req).then((networkResponse) => {
       if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
@@ -96,8 +100,10 @@ self.addEventListener('fetch', (event) => {
         caches.open(CACHE_NAME).then((cache) => cache.put(req, responseToCache));
       }
       return networkResponse;
-    }).catch(() => {
-      return caches.match(req);
+    }).catch(async () => {
+      const cached = await caches.match(req, { ignoreSearch: true });
+      if (cached) return cached;
+      return new Response('Recurso no disponible sin conexión.', { status: 503 });
     })
   );
 });

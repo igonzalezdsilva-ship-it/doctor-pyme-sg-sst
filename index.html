@@ -61,7 +61,7 @@
   <!-- Tokens, shell y estilos de vistas -->
   <link rel="stylesheet" href="./css/tokens.css?v=1.0">
   <link rel="stylesheet" href="./css/styles.css?v=2.6">
-  <link rel="stylesheet" href="./css/shell.css?v=1.0">
+  <link rel="stylesheet" href="./css/shell.css?v=1.2">
 </head>
 <body class="h-full">
 
@@ -72,11 +72,11 @@
     <aside id="app-sidebar" class="shell-sidebar no-print" aria-label="Navegación principal">
       <div id="sidebar-header" class="sidebar-header">
         <div id="sidebar-logo-container" class="sidebar-logo-container" title="Doctor Pyme">
-          <img id="sidebar-logo-img" src="./assets/app-icon.png" alt="" class="sidebar-logo-img">
+          <img id="sidebar-logo-img" src="./assets/app-icon.png" alt="" width="32" height="32" class="sidebar-logo-img">
           <span class="sidebar-brand sidebar-text">Doctor Pyme<small>Salud y seguridad en el trabajo</small></span>
         </div>
         <button id="btn-toggle-sidebar" class="icon-btn btn-toggle-sidebar" type="button" aria-label="Contraer menú" title="Contraer / expandir menú">
-          <svg id="sidebar-toggle-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+          <svg id="sidebar-toggle-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
         </button>
       </div>
 
@@ -94,7 +94,7 @@
             <span id="user-display-role" class="role">Doctor Pyme</span>
           </div>
           <button id="btn-logout" class="icon-btn" type="button" aria-label="Cerrar sesión" title="Cerrar sesión">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
           </button>
         </div>
 
@@ -105,11 +105,11 @@
         </div>
         <div class="sidebar-actions-grid" role="group" aria-label="Respaldo">
           <button id="btn-exportar-backup" type="button" class="ghost-btn" title="Descargar respaldo completo (base de datos y archivos)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
             Respaldo
           </button>
           <label class="ghost-btn" title="Restaurar desde respaldo (.dpbackup / .json)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
             Restaurar
             <input type="file" id="input-importar-backup" accept=".json,.dpbackup" class="hidden">
           </label>
@@ -130,7 +130,7 @@
       <header class="shell-header no-print" id="shell-header">
         <div class="flex items-center gap-2 min-w-0">
           <button id="shell-menu-btn" class="icon-btn" type="button" aria-label="Abrir menú de navegación" aria-controls="app-sidebar" aria-expanded="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
           </button>
           <nav class="crumbs" id="shell-crumbs" aria-label="Ruta de navegación"></nav>
         </div>
@@ -146,7 +146,6 @@
           <label class="field-select" title="Vigencia / año">
             <span class="sr-only-shell">Vigencia / año</span>
             <select id="header-year-select" aria-label="Vigencia / año"></select>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
           </label>
 
           <button id="header-save-indicator" type="button" class="sync-chip" data-state="ok" onclick="window.mostrarDiagnosticoAlmacenamiento()" title="Centro de resguardo, sincronización y respaldos" aria-live="polite">
@@ -158,28 +157,28 @@
 
           <div class="menu-wrap">
             <button id="shell-actions-btn" class="icon-btn" type="button" aria-label="Más acciones" aria-haspopup="menu" aria-expanded="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
             </button>
             <div id="shell-actions-menu" class="menu-pop" role="menu">
               <button id="btn-header-nuevo-anio" type="button" class="menu-item" role="menuitem" onclick="window.abrirModalNuevoAnio()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
                 Nueva vigencia anual
               </button>
               <a href="#empresas" class="menu-item" role="menuitem">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/></svg>
                 Nueva empresa
               </a>
               <a href="#reportes" class="menu-item" role="menuitem">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>
                 Generar informe PDF
               </a>
               <div class="menu-sep" role="separator"></div>
               <button type="button" class="menu-item" role="menuitem" onclick="window.forzarSincronizacionManual()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
                 Sincronizar ahora
               </button>
               <button type="button" class="menu-item" role="menuitem" onclick="window.mostrarDiagnosticoAlmacenamiento()">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
                 Centro de resguardo
               </button>
             </div>
@@ -201,11 +200,11 @@
   </div>
 
   <!-- SCRIPT PRINCIPAL DE LA APLICACIÓN -->
-  <script type="module" src="./js/app.js?v=10.0"></script>
+  <script type="module" src="./js/app.js?v=10.1"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=3.6').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=3.7').then((reg) => {
           console.log('[PWA] Service Worker registrado en scope:', reg.scope);
           reg.update();
         }).catch((err) => {

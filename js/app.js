@@ -127,6 +127,7 @@ function router() {
     console.error("Error al ejecutar renderFn:", err);
     mostrarErrorEnPantalla(err);
   }
+  document.getElementById('shell-main')?.scrollTo(0, 0);
   window.scrollTo(0, 0);
 }
 
