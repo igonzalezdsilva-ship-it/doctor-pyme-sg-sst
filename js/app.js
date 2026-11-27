@@ -23,6 +23,12 @@ import { renderSuperAdmins } from './components/superAdmins.js';
 import { renderMasterRepository } from './components/masterRepository.js';
 import { renderBudget } from './components/budget.js';
 import { renderCopasstCcl } from './components/copasstCcl.js';
+import {
+  renderMineroExplotacion,
+  renderMineroPersonal,
+  renderMineroContable,
+  renderMineroRespel
+} from './components/mineroAmbiental.js';
 import { abrirModalIA } from './components/aiAssistant.js';
 import './components/diagramViewer.js';
 import './components/documentViewer.js';
@@ -51,7 +57,12 @@ const routes = {
   '#admin/legal-compliance-repository': renderLegalComplianceRepository,
   '#legal-consent': renderLegalConsentScreen,
   '#portal-trabajador': renderWorkerPortal,
-  '#auditoria-sst': renderAuditorView
+  '#auditoria-sst': renderAuditorView,
+  '#minero-ambiental': renderMineroExplotacion,
+  '#minero-ambiental/explotacion': renderMineroExplotacion,
+  '#minero-ambiental/personal': renderMineroPersonal,
+  '#minero-ambiental/contable': renderMineroContable,
+  '#minero-ambiental/respel': renderMineroRespel
 };
 
 function mostrarErrorEnPantalla(err) {

@@ -929,6 +929,22 @@ export function renderCompanies() {
             </div>
           </div>
 
+          <!-- Interruptor de Licencia Minera (Habilitar bloque Minero Ambiental FBM + RESPEL) -->
+          <div class="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-4">
+            <div class="space-y-0.5">
+              <label for="emp-has-mining-license" class="block text-xs font-semibold text-slate-800 cursor-pointer">
+                ¿La empresa cuenta con Licencia y Permiso de Explotación Minera? (Habilitar bloque Minero Ambiental)
+              </label>
+              <p class="text-xs text-slate-500">
+                Activa los módulos de Explotación, Personal, Contable y RESPEL para Formato Básico Minero (ANM) e IDEAM.
+              </p>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer flex-shrink-0 mt-0.5">
+              <input type="checkbox" id="emp-has-mining-license" class="sr-only peer">
+              <div class="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-teal-600 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-700"></div>
+            </label>
+          </div>
+
           <!-- Ubicación y Responsable -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
@@ -1390,10 +1406,12 @@ export function renderCompanies() {
       const accesoPassword = document.getElementById('emp-acceso-password')?.value.trim();
       const accesoEstado = document.getElementById('emp-acceso-estado')?.value || 'ACTIVO';
       const loadBaseRepo = document.querySelector('input[name="emp-load-base-repo"]:checked')?.value === 'true';
+      const hasMiningLicense = Boolean(document.getElementById('emp-has-mining-license')?.checked);
 
       const empresaData = {
         id: id || undefined,
         load_base_repository: loadBaseRepo,
+        has_mining_license: hasMiningLicense,
         razonSocial: document.getElementById('emp-razon').value.trim(),
         nit: document.getElementById('emp-nit').value.trim(),
         representanteLegal: document.getElementById('emp-representante').value.trim(),
@@ -1610,6 +1628,11 @@ async function abrirModalEmpresa(empresa = null) {
     if (radioSi && radioNo) {
       radioSi.checked = loadRepoVal;
       radioNo.checked = !loadRepoVal;
+    }
+
+    const chkMining = document.getElementById('emp-has-mining-license');
+    if (chkMining) {
+      chkMining.checked = empresa.has_mining_license === true;
     }
 
     const aiBadgeContainer = document.getElementById('badge-ai-summary-container');

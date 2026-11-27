@@ -3,7 +3,7 @@
 // Network-First para el shell y APIs, con fallback offline resistente a ?v=...
 // =============================================================================
 
-const CACHE_NAME = 'doctor-pyme-v3.7';
+const CACHE_NAME = 'doctor-pyme-v3.8';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -14,8 +14,10 @@ const ASSETS_TO_CACHE = [
   './css/tokens.css',
   './css/styles.css',
   './css/shell.css',
+  './css/minero.css',
   './js/app.js',
   './js/shell.js',
+  './js/components/mineroAmbiental.js',
   './favicon.svg',
   './assets/app-icon.png',
   './assets/logo-horizontal.png',

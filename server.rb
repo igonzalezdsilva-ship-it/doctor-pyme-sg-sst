@@ -396,7 +396,7 @@ def mount_api(srv, path, &block)
     is_demo = (req['x-demo-mode'] == 'true') || 
               (req.header['x-demo-mode'] && req.header['x-demo-mode'].first == 'true')
     
-    if is_demo && ['POST', 'PUT', 'PATCH', 'DELETE'].include?(req.request_method) && !path.include?('/api/auth/')
+    if is_demo && ['POST', 'PUT', 'PATCH', 'DELETE'].include?(req.request_method) && !path.include?('/api/auth/') && !req.path.include?('/minero-ambiental')
       res.status = 200
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -775,6 +775,7 @@ def merge_database_safely(existing_db, incoming_payload)
         emp['operational_how_it_works'] ||= orig['operational_how_it_works']
         emp['years_operating'] ||= orig['years_operating']
         emp['ai_context_summary'] ||= orig['ai_context_summary']
+        emp['has_mining_license'] = orig['has_mining_license'] if emp['has_mining_license'].nil? && !orig['has_mining_license'].nil?
       end
       emp
     end
@@ -982,6 +983,26 @@ def merge_database_safely(existing_db, incoming_payload)
           puts "⚠️ Error guardando mapa de procesos en disco: #{e_map.message}"
         end
       end
+    end
+  end
+
+  # Blindaje de aislamiento multitenant: impedir que sincronizaciones con caché antigua
+  # re-inyecten membresías de otras empresas a serviciosivangonzalez@gmail.com (usr-consultor-2)
+  if merged['user_tenant_memberships'].is_a?(Array)
+    merged['user_tenant_memberships'].reject! do |m|
+      m.is_a?(Hash) && m['user_id'] == 'usr-consultor-2' && m['tenant_id'] != 'emp-1792009016839'
+    end
+  end
+
+  # Preservar tablas server-authoritative del módulo Minero Ambiental (nunca sobrescribir desde /api/save parcial)
+  %w[
+    mining_exploitation_monthly mining_annual_fbm_metadata mining_payroll_imports
+    mining_payroll_employees_monthly mining_workforce_monthly_summary
+    mining_employee_absences_monthly mining_accounting_invoices
+    mining_respel_catalog mining_respel_records_monthly
+  ].each do |mkey|
+    if existing_db[mkey].is_a?(Array) && !existing_db[mkey].empty?
+      merged[mkey] = existing_db[mkey]
     end
   end
 
@@ -2213,10 +2234,14 @@ end
 
 # 1. Endpoint: Generar Perfil y Contexto IA de la Empresa (Bloque 1)
 # POST /api/tenants/:id/generate-ai-profile
+require_relative 'server_minero_ambiental'
+
 mount_api(server, '/api/tenants') do |req, res|
   add_cors_headers(res)
   if req.request_method == 'OPTIONS'
     res.status = 200
+  elsif req.path =~ %r{\A(?:/sst)?/api/tenants/([^/]+)/minero-ambiental(?:/.*)?\z}
+    MineroAmbientalAPI.handle(req, res, $1)
   elsif req.request_method == 'GET' && req.path =~ %r{\A(?:/sst)?/api/tenants/?\z}
     begin
       auth_header = req['Authorization'] || req['authorization'] || (req.query && req.query['token'])

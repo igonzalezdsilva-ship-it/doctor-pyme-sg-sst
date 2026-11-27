@@ -33,7 +33,10 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   chevrons: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
-  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  mountain: '<path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M4.14 15.08c2.62-1.57 5.24-1.43 7.86.42 2.74 1.94 5.49 2 8.23.19"/>',
+  receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>',
+  flask: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>'
 };
 
 function svg(name, cls = '') {
@@ -66,6 +69,12 @@ const NAV_GROUPS = [
     { href: '#plan-trabajo', title: 'Plan anual de trabajo', icon: 'listChecks' },
     { href: '#presupuesto', title: 'Presupuesto', icon: 'wallet' },
     { href: '#accidentes', title: 'Registro de ATEL', icon: 'pulse' }
+  ] },
+  { id: 'minero', label: 'Minero Ambiental', labelId: 'sidebar-minero-group', miningOnly: true, items: [
+    { href: '#minero-ambiental/explotacion', id: 'sidebar-link-minero-explotacion', title: 'Explotación', icon: 'mountain' },
+    { href: '#minero-ambiental/personal', id: 'sidebar-link-minero-personal', title: 'Personal', icon: 'users' },
+    { href: '#minero-ambiental/contable', id: 'sidebar-link-minero-contable', title: 'Contable', icon: 'receipt' },
+    { href: '#minero-ambiental/respel', id: 'sidebar-link-minero-respel', title: 'RESPEL', icon: 'flask' }
   ] },
   { id: 'docs', label: 'Documentos y auditoría', items: [
     { href: '#documentos', title: 'Gestión documental', icon: 'file' },
@@ -371,6 +380,29 @@ function bindOnce() {
   });
 }
 
+function syncMiningNavVisibility() {
+  const activeId = store.getEmpresaActivaId ? store.getEmpresaActivaId() : null;
+  const empresas = store.getEmpresas ? store.getEmpresas() : [];
+  const activeEmp = store.getEmpresaActiva ? store.getEmpresaActiva() : null;
+  const isDemo = auth.isDemo && auth.isDemo();
+  let showMining = false;
+
+  if (isDemo) {
+    showMining = true;
+  } else if (activeId === 'todas') {
+    showMining = empresas.some((e) => e && e.has_mining_license === true);
+  } else if (activeEmp) {
+    showMining = activeEmp.has_mining_license === true;
+  }
+
+  const groupLabel = document.getElementById('sidebar-minero-group');
+  if (groupLabel) groupLabel.classList.toggle('hidden', !showMining);
+  ['sidebar-link-minero-explotacion', 'sidebar-link-minero-personal', 'sidebar-link-minero-contable', 'sidebar-link-minero-respel'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', !showMining);
+  });
+}
+
 // Llamado por app.js tras cada cambio de ruta
 function shellOnRoute(hash) {
   const h = hash || currentHash();
@@ -378,6 +410,7 @@ function shellOnRoute(hash) {
     if (a.getAttribute('href') === h) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
+  syncMiningNavVisibility();
   renderCrumbs(h);
   renderBottomNav(h);
   closeDrawer();
@@ -387,8 +420,10 @@ export function initShell() {
   renderNav();
   bindOnce();
   renderTenantSwitcher();
+  syncMiningNavVisibility();
   shellOnRoute(currentHash());
 }
 
 window.renderTenantSwitcher = renderTenantSwitcher;
+window.shellSyncMiningVisibility = syncMiningNavVisibility;
 window.shellOnRoute = shellOnRoute;
