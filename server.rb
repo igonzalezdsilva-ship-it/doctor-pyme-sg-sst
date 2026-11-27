@@ -442,6 +442,114 @@ server.mount('/sst', WEBrick::HTTPServlet::FileHandler, root)
 server.mount('/uploads', WEBrick::HTTPServlet::FileHandler, UPLOADS_DIR)
 server.mount('/sst/uploads', WEBrick::HTTPServlet::FileHandler, UPLOADS_DIR)
 
+# ==============================================================================
+# REVERSE PROXY NATIVO: /finanzas -> Doctor Finanzas (Render)
+# Permite publicar Doctor Finanzas bajo https://doctorpyme.co/finanzas
+# y https://www.doctorpyme.co/finanzas sin tocar DNS ni Cloudflare.
+# ==============================================================================
+DOCTOR_FINANZAS_UPSTREAM = (ENV['DOCTOR_FINANZAS_URL'] || 'https://doctor-finanzas.onrender.com').sub(%r{/+\z}, '')
+
+FINANZAS_HOP_BY_HOP_REQ = %w[
+  host connection keep-alive proxy-authenticate proxy-authorization
+  te trailers transfer-encoding upgrade accept-encoding content-length
+].freeze
+
+FINANZAS_HOP_BY_HOP_RES = %w[
+  connection keep-alive proxy-authenticate proxy-authorization
+  te trailers transfer-encoding upgrade content-encoding content-length
+].freeze
+
+server.mount_proc('/finanzas') do |req, res|
+  begin
+    upstream_base = URI.parse(DOCTOR_FINANZAS_UPSTREAM)
+    raw_uri = req.unparsed_uri.to_s
+    if raw_uri.empty? || !raw_uri.start_with?('/finanzas')
+      req_path = req.path.to_s
+      req_path = '/finanzas' if req_path.empty?
+      query = req.query_string && !req.query_string.empty? ? "?#{req.query_string}" : ''
+      raw_uri = "#{req_path}#{query}"
+    end
+    target_uri = URI.parse("#{DOCTOR_FINANZAS_UPSTREAM}#{raw_uri}")
+
+    http = Net::HTTP.new(upstream_base.host, upstream_base.port)
+    http.use_ssl = (upstream_base.scheme == 'https')
+    http.open_timeout = 15
+    http.read_timeout = 45
+
+    method_class = case req.request_method.to_s.upcase
+                   when 'GET'     then Net::HTTP::Get
+                   when 'HEAD'    then Net::HTTP::Head
+                   when 'POST'    then Net::HTTP::Post
+                   when 'PUT'     then Net::HTTP::Put
+                   when 'PATCH'   then Net::HTTP::Patch
+                   when 'DELETE'  then Net::HTTP::Delete
+                   when 'OPTIONS' then Net::HTTP::Options
+                   else Net::HTTP::Get
+                   end
+
+    upstream_req = method_class.new(target_uri.request_uri)
+
+    req.header.each do |k, values|
+      next if FINANZAS_HOP_BY_HOP_REQ.include?(k.downcase)
+      upstream_req[k] = values.join(', ')
+    end
+    upstream_req['Accept-Encoding'] = 'identity'
+    upstream_req['X-Forwarded-Host'] = req['host'].to_s unless req['host'].to_s.empty?
+    upstream_req['X-Forwarded-Proto'] = req['x-forwarded-proto'] || 'https'
+
+    if req.body && !req.body.empty? && %w[POST PUT PATCH DELETE].include?(req.request_method.to_s.upcase)
+      upstream_req.body = req.body
+    end
+
+    upstream_res = http.request(upstream_req)
+
+    res.status = upstream_res.code.to_i
+    res.header.delete('pragma')
+    res.header.delete('expires')
+    upstream_res.each_header do |k, v|
+      lower_k = k.downcase
+      next if FINANZAS_HOP_BY_HOP_RES.include?(lower_k)
+      if lower_k == 'location' && v.start_with?(DOCTOR_FINANZAS_UPSTREAM)
+        res['Location'] = v.sub(DOCTOR_FINANZAS_UPSTREAM, '')
+      elsif lower_k == 'set-cookie'
+        upstream_res.get_fields('set-cookie').each { |cookie| res.cookies << cookie }
+      else
+        res[k] = v
+      end
+    end
+
+    res.body = (req.request_method.to_s.upcase == 'HEAD') ? '' : (upstream_res.body || '')
+  rescue => err
+    res.status = 502
+    res['Content-Type'] = 'text/html; charset=utf-8'
+    res.body = <<~HTML
+      <!doctype html>
+      <html lang="es">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width,initial-scale=1" />
+          <title>Doctor Finanzas — Iniciando servicio</title>
+          <meta http-equiv="refresh" content="5" />
+          <style>
+            body{font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;background:#F5F5F7;color:#1D1D1F;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+            .card{background:#fff;border:1px solid #E5E5EA;border-radius:14px;padding:28px 32px;max-width:440px;text-align:center}
+            h1{font-size:18px;margin:0 0 8px}
+            p{font-size:13px;color:#6E6E73;margin:0 0 14px;line-height:1.5}
+            a{display:inline-block;background:#0F172A;color:#fff;text-decoration:none;font-size:13px;font-weight:600;padding:8px 16px;border-radius:8px}
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>Iniciando Doctor Finanzas...</h1>
+            <p>El servidor financiero está activándose en Render. Esta página se recargará automáticamente en 5 segundos.</p>
+            <a href="/finanzas">Reintentar ahora</a>
+          </div>
+        </body>
+      </html>
+    HTML
+  end
+end
+
 # Ruta amigable para la Landing Page comercial
 mount_api(server, '/landing') do |req, res|
   add_cors_headers(res)
