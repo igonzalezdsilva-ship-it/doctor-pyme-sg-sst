@@ -1,0 +1,12 @@
+.git
+.gitignore
+backups/
+android/
+releases/
+app.iconset/
+DoctorPyme.icns
+recovered_full_38252.json
+.impeccable/
+.claude/
+.DS_Store
+*.log

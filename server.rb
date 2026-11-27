@@ -72,16 +72,36 @@ ROOT_DIR = File.expand_path(File.dirname(__FILE__))
 root = ROOT_DIR
 port = (ENV['PORT'] || 3000).to_i
 
-DATA_DIR = File.join(ROOT_DIR, 'data')
-BACKUPS_DIR = File.join(ROOT_DIR, 'backups')
+DATA_DIR = ENV['DATA_DIR'] && !ENV['DATA_DIR'].strip.empty? ? File.expand_path(ENV['DATA_DIR']) : File.join(ROOT_DIR, 'data')
+BACKUPS_DIR = ENV['BACKUPS_DIR'] && !ENV['BACKUPS_DIR'].strip.empty? ? File.expand_path(ENV['BACKUPS_DIR']) : File.join(ROOT_DIR, 'backups')
 UPLOADS_DIR = File.join(DATA_DIR, 'uploads')
 DB_FILE = File.join(DATA_DIR, 'database.json')
 AUDIT_FILE = File.join(DATA_DIR, 'audit_log.jsonl')
+SEED_DATA_DIR = File.join(ROOT_DIR, 'seed_data')
 SNAPSHOT_OFICIAL = File.join(BACKUPS_DIR, 'SNAPSHOT_OFICIAL_LUNES_14-55-49_PROTEGIDO.json')
 
 FileUtils.mkdir_p(DATA_DIR)
 FileUtils.mkdir_p(BACKUPS_DIR)
 FileUtils.mkdir_p(UPLOADS_DIR)
+
+# Inicialización segura en primer arranque sobre Disco Persistente vacío (Render / Docker Volume)
+# Nunca sobrescribe un database.json existente en producción.
+if (!File.exist?(DB_FILE) || File.size(DB_FILE) < 1000) && File.exist?(File.join(SEED_DATA_DIR, 'database.json'))
+  FileUtils.cp(File.join(SEED_DATA_DIR, 'database.json'), DB_FILE)
+  puts "🛡️ [DISCO PERSISTENTE] database.json inicializado desde seed_data en primer arranque."
+  seed_uploads = File.join(SEED_DATA_DIR, 'uploads')
+  if Dir.exist?(seed_uploads)
+    Dir.glob(File.join(seed_uploads, '**', '*')).each do |src|
+      next unless File.file?(src)
+      rel = src.sub("#{seed_uploads}/", '')
+      dst = File.join(UPLOADS_DIR, rel)
+      next if File.exist?(dst)
+      FileUtils.mkdir_p(File.dirname(dst))
+      FileUtils.cp(src, dst)
+    end
+    puts "🛡️ [DISCO PERSISTENTE] Archivos iniciales de uploads copiados al volumen."
+  end
+end
 
 # Auto-protección de inicio: Si database.json falta o pesa menos de 1000 bytes, auto-restaurar desde snapshot oficial
 if !File.exist?(DB_FILE) || File.size(DB_FILE) < 1000
@@ -720,6 +740,19 @@ end
 # -----------------------------------------------------------------------------
 # API: Obtener Base de Datos Física en Disco
 # -----------------------------------------------------------------------------
+mount_api(server, '/api/health') do |req, res|
+  add_cors_headers(res)
+  res.status = 200
+  res['Content-Type'] = 'application/json; charset=utf-8'
+  res.body = {
+    ok: true,
+    service: 'doctor-pyme-sg-sst',
+    disk_ready: File.exist?(DB_FILE) && File.size(DB_FILE) > 100,
+    data_dir: DATA_DIR,
+    timestamp: Time.now.iso8601
+  }.to_json
+end
+
 mount_api(server, '/api/data') do |req, res|
   add_cors_headers(res)
   if req.request_method == 'OPTIONS'

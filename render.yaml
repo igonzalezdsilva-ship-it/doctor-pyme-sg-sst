@@ -2,9 +2,22 @@ services:
   - type: web
     name: doctor-pyme-sg-sst
     runtime: docker
-    plan: free
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: doctorpyme-data
+      mountPath: /app/data
+      sizeGB: 10
     envVars:
       - key: PORT
         value: 3000
+      - key: DATA_DIR
+        value: /app/data
+      - key: BACKUPS_DIR
+        value: /app/data/backups
+      - key: DOCTOR_PYME_JWT_SECRET
+        generateValue: true
       - key: GEMINI_API_KEY
         sync: false
+      - key: ALLOWED_ORIGIN
+        value: https://doctorpyme.co
