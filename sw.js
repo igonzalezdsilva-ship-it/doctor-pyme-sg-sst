@@ -75,6 +75,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // No interceptar la aplicación independiente Doctor Finanzas (/finanzas)
+  if (url.pathname === '/finanzas' || url.pathname.startsWith('/finanzas/')) {
+    return;
+  }
+
   // 1. Peticiones API: Network-First con fallback a caché o JSON offline
   if (url.pathname.startsWith('/api/') || req.method !== 'GET') {
     event.respondWith(
