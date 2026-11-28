@@ -1,0 +1,341 @@
+/* =============================================================================
+   ARQUITECTURA SAAS (SUPER ADMIN + USUARIOS Y PERMISOS) • ESTILOS IMPECCABLE
+   Consume tokens de css/tokens.css y primitivas de css/minero.css.
+   Cero degradados, cero sombras pesadas, switches accesibles y acordeones limpios.
+   ============================================================================= */
+
+/* Switches visuales corporativos */
+.saas-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 2.375rem;
+  height: 1.375rem;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.saas-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.saas-switch-track {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+}
+
+.saas-switch-thumb {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background: var(--card);
+  box-shadow: var(--shadow-xs);
+  transition: transform 150ms ease-out;
+}
+
+.saas-switch input:checked + .saas-switch-track {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.saas-switch input:checked + .saas-switch-track .saas-switch-thumb {
+  transform: translateX(1rem);
+}
+
+.saas-switch input:focus-visible + .saas-switch-track {
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+.saas-switch input:disabled + .saas-switch-track {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Tarjetas seleccionables de Planes SaaS */
+.saas-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+
+@media (max-width: 560px) {
+  .saas-plan-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.saas-plan-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 0.75rem 0.875rem;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+
+.saas-plan-card:hover {
+  border-color: var(--primary);
+  background: var(--background);
+}
+
+.saas-plan-card.is-selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.saas-plan-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.saas-plan-desc {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+}
+
+/* Acordeones para Matriz de Módulos y Matriz de Permisos */
+.saas-accordion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.saas-accordion {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.saas-accordion.is-disabled {
+  background: var(--background);
+}
+
+.saas-accordion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--background);
+  border-bottom: 1px solid transparent;
+}
+
+.saas-accordion.is-open .saas-accordion-head {
+  border-bottom-color: var(--border);
+}
+
+.saas-accordion-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--foreground);
+}
+
+.saas-accordion-chevron {
+  transition: transform 150ms ease-out;
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.saas-accordion.is-open .saas-accordion-chevron {
+  transform: rotate(90deg);
+}
+
+.saas-accordion-body {
+  display: none;
+  padding: 0.5rem 1rem 0.75rem;
+}
+
+.saas-accordion.is-open .saas-accordion-body {
+  display: block;
+}
+
+/* Filas de sub-opciones dentro del acordeón */
+.saas-option-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.saas-option-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0.125rem;
+}
+
+.saas-option-info {
+  flex: 1;
+  min-width: 12rem;
+}
+
+.saas-option-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.saas-option-sub {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+
+/* Niveles de permiso por opción (Ver | Crear/Editar | Administrar) */
+.saas-perm-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.saas-perm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+}
+
+.saas-perm-pill input {
+  width: 0.875rem;
+  height: 0.875rem;
+  accent-color: var(--primary);
+  cursor: pointer;
+  margin: 0;
+}
+
+.saas-perm-pill.is-on {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* Barra de filtros SaaS */
+.saas-filter-bar {
+  display: grid;
+  grid-template-columns: 1.8fr 1fr 1fr auto;
+  gap: 0.625rem;
+  padding: 0.875rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  align-items: end;
+}
+
+@media (max-width: 900px) {
+  .saas-filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .saas-filter-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+.saas-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.saas-mod-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.saas-mod-chip.is-primary {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.saas-logo-avatar {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.saas-logo-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.saas-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.saas-btn-sm {
+  min-height: 1.875rem;
+  padding: 0 0.5rem;
+  font-size: 0.72rem;
+}
+
+.saas-table th,
+.saas-table td {
+  padding: 0.5rem 0.625rem;
+}

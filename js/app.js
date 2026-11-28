@@ -30,6 +30,15 @@ import {
   renderMineroRespel
 } from './components/mineroAmbiental.js';
 import { renderMineroCompensacion } from './components/mineroCompensacion.js';
+import { renderSuperAdminCompanies } from './components/superAdminCompanies.js';
+import { renderCompanyUsers } from './components/companyUsers.js';
+import {
+  loadEffectiveAccess,
+  invalidateAccessCache,
+  checkRouteAccess,
+  renderRestrictedAccessScreen,
+  showMustChangePasswordModal
+} from './services/accessControl.js';
 import { abrirModalIA } from './components/aiAssistant.js';
 import './components/diagramViewer.js';
 import './components/documentViewer.js';
@@ -64,7 +73,9 @@ const routes = {
   '#minero-ambiental/personal': renderMineroPersonal,
   '#minero-ambiental/contable': renderMineroContable,
   '#minero-ambiental/respel': renderMineroRespel,
-  '#minero-ambiental/compensacion': renderMineroCompensacion
+  '#minero-ambiental/compensacion': renderMineroCompensacion,
+  '#super-admin-empresas': renderSuperAdminCompanies,
+  '#usuarios-empresa': renderCompanyUsers
 };
 
 function mostrarErrorEnPantalla(err) {
@@ -122,10 +133,24 @@ function router() {
     document.body.classList.remove('mobile-app-mode');
   }
 
-  const renderFn = routes[hash] || renderDashboard;
-
   // Actualizar clases activas en sidebar
   if (typeof window.shellOnRoute === 'function') window.shellOnRoute(hash);
+
+  // Exigir cambio de contraseña si la cuenta tiene bandera must_change_password
+  if (auth.getUser && auth.getUser()?.must_change_password === true) {
+    showMustChangePasswordModal(() => router());
+  }
+
+  // Protección de Rutas (Route Guard: Plan de Empresa ∩ Permisos del Usuario)
+  const routeCheck = checkRouteAccess(hash);
+  if (!routeCheck.allowed) {
+    renderRestrictedAccessScreen(document.getElementById('main-content'), routeCheck);
+    document.getElementById('shell-main')?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+    return;
+  }
+
+  const renderFn = routes[hash] || renderDashboard;
 
   try {
     const container = document.getElementById('main-content');
@@ -210,14 +235,14 @@ export function actualizarSelectorCabecera() {
     sidebarLinkEmpresas.appendChild(spanText);
   }
 
-  const sidebarLinkRepoLegal = document.querySelector('aside a.nav-link[href="#repositorio-legal"]');
-  if (sidebarLinkRepoLegal) {
-    sidebarLinkRepoLegal.classList.toggle('hidden', !esSuperAdmin);
-  }
-
   const sidebarLinkRepoBase = document.querySelector('aside a.nav-link[href="#repositorio-base"]');
   if (sidebarLinkRepoBase) {
     sidebarLinkRepoBase.classList.toggle('hidden', !esSuperAdmin);
+  }
+
+  const sidebarLinkSuperAdminEmp = document.querySelector('aside a.nav-link[href="#super-admin-empresas"]');
+  if (sidebarLinkSuperAdminEmp) {
+    sidebarLinkSuperAdminEmp.classList.toggle('hidden', !esSuperAdmin);
   }
 
   const sidebarLinkSuperAdmins = document.querySelector('aside a.nav-link[href="#super-admins"]');
@@ -287,8 +312,11 @@ window.cambiarEmpresaActiva = function(id) {
     return;
   }
   store.setEmpresaActivaId(id);
-  actualizarSelectorCabecera();
-  router();
+  invalidateAccessCache();
+  loadEffectiveAccess(id, true).finally(() => {
+    actualizarSelectorCabecera();
+    router();
+  });
 };
 
 window.cambiarAnioActivo = function(anio) {
@@ -624,16 +652,18 @@ async function initApp() {
   });
 
   // Render inicial inmediato para interactividad instantánea sin retrasos
+  loadEffectiveAccess(null, false);
   actualizarSelectorCabecera();
   router();
 
-  // Asegurar que la información física de disco se descargue y sincronice
+  // Asegurar que la información física de disco y permisos efectivos se descarguen y sincronicen
   try {
     await store.sincronizarConServidorFisico();
   } catch (e) {
     console.warn("Inicio offline con almacenamiento local:", e);
   }
 
+  await loadEffectiveAccess(null, true);
   actualizarSelectorCabecera();
   router();
 }

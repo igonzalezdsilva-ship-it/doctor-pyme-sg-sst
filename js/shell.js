@@ -7,6 +7,7 @@
 // =============================================================================
 import { store } from './store.js';
 import { auth } from './auth.js';
+import { isRouteVisibleInNav } from './services/accessControl.js';
 
 const ICONS = {
   dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
@@ -37,7 +38,9 @@ const ICONS = {
   mountain: '<path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M4.14 15.08c2.62-1.57 5.24-1.43 7.86.42 2.74 1.94 5.49 2 8.23.19"/>',
   receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>',
   flask: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>',
-  tree: '<path d="M12 22v-7"/><path d="M17 15H7l5-12 5 12Z"/><path d="M15 19H9"/>'
+  tree: '<path d="M12 22v-7"/><path d="M17 15H7l5-12 5 12Z"/><path d="M15 19H9"/>',
+  sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  userCog: '<circle cx="18" cy="15" r="3"/><circle cx="9" cy="7" r="4"/><path d="M10 15H6a4 4 0 0 0-4 4v2"/><path d="m21.7 16.4-.9-.3"/><path d="m15.2 13.9-.9-.3"/><path d="m16.6 18.7.3-.9"/><path d="m19.1 12.2.3-.9"/><path d="m19.6 18.7-.4-1"/><path d="m16.8 12.3-.4-1"/><path d="m14.3 16.6 1-.4"/><path d="m20.7 13.8 1-.4"/>'
 };
 
 function svg(name, cls = '') {
@@ -55,6 +58,7 @@ const NAV_GROUPS = [
   ] },
   { id: 'empresa', label: 'Empresa', items: [
     { href: '#empresas', title: 'Perfil de empresa', icon: 'building' },
+    { href: '#usuarios-empresa', id: 'sidebar-link-usuarios-empresa', title: 'Usuarios y permisos', icon: 'userCog' },
     { href: '#procesos', title: 'Procesos y cargos', icon: 'network' },
     { href: '#herramientas', title: 'Herramientas y equipos', icon: 'wrench' },
     { href: '#mantenimiento', title: 'Mantenimiento', icon: 'calendarCheck' },
@@ -85,6 +89,7 @@ const NAV_GROUPS = [
     { href: '#repositorio-legal', title: 'Repositorio legal', icon: 'scale' }
   ] },
   { id: 'admin', label: 'Administración', labelId: 'sidebar-superadmin-group', items: [
+    { href: '#super-admin-empresas', id: 'sidebar-link-super-admin-empresas', title: 'Empresas y planes', icon: 'sliders' },
     { href: '#repositorio-base', id: 'sidebar-link-repositorio-base', title: 'Repositorio base Res. 0312', icon: 'archive' },
     { href: '#super-admins', id: 'sidebar-link-superadmins', title: 'Consultores y accesos', icon: 'key' },
     { href: './landing.html', title: 'Sitio web', icon: 'globe', external: true }
@@ -109,9 +114,9 @@ function renderNav() {
   const nav = document.getElementById('shell-nav');
   if (!nav) return;
   nav.innerHTML = NAV_GROUPS.map((g) => `
-    ${g.label ? `<div ${g.labelId ? `id="${g.labelId}"` : ''} class="sidebar-category">${esc(g.label)}</div>` : ''}
+    ${g.label ? `<div ${g.labelId ? `id="${g.labelId}"` : ''} data-nav-group="${g.id}" class="sidebar-category">${esc(g.label)}</div>` : ''}
     ${g.items.map((i) => `
-      <a ${i.id ? `id="${i.id}"` : ''} href="${i.href}" ${i.external ? 'target="_blank" rel="noopener"' : ''} data-title="${esc(i.title)}" class="nav-link">
+      <a ${i.id ? `id="${i.id}"` : ''} data-nav-group="${g.id}" href="${i.href}" ${i.external ? 'target="_blank" rel="noopener"' : ''} data-title="${esc(i.title)}" class="nav-link">
         ${svg(i.icon)}
         <span class="sidebar-text truncate">${esc(i.title)}</span>
         ${i.external ? svg('external', 'ext') : ''}
@@ -136,6 +141,8 @@ function renderCrumbs(hash) {
 function modeLabel() {
   if (auth.isSuperAdmin()) return 'Super administrador';
   if (auth.isConsultor && auth.isConsultor()) return 'Consultor multiempresa';
+  const u = auth.getUser ? auth.getUser() : null;
+  if (u?.is_saas_user && u?.rol) return u.rol;
   return 'Administrador de empresa';
 }
 
@@ -382,26 +389,30 @@ function bindOnce() {
   });
 }
 
-function syncMiningNavVisibility() {
-  const activeId = store.getEmpresaActivaId ? store.getEmpresaActivaId() : null;
-  const empresas = store.getEmpresas ? store.getEmpresas() : [];
-  const activeEmp = store.getEmpresaActiva ? store.getEmpresaActiva() : null;
-  const isDemo = auth.isDemo && auth.isDemo();
-  let showMining = false;
+function syncDynamicNavVisibility() {
+  const nav = document.getElementById('shell-nav');
+  if (!nav) return;
+  const esSuper = auth.isSuperAdmin();
 
-  if (isDemo) {
-    showMining = true;
-  } else if (activeId === 'todas') {
-    showMining = empresas.some((e) => e && e.has_mining_license === true);
-  } else if (activeEmp) {
-    showMining = activeEmp.has_mining_license === true;
-  }
+  nav.querySelectorAll('a.nav-link').forEach((a) => {
+    const href = a.getAttribute('href') || '';
+    if (!href.startsWith('#')) {
+      // Enlace externo "Sitio web" visible siempre para Super Admin
+      if (a.getAttribute('data-nav-group') === 'admin') {
+        a.classList.toggle('hidden', !esSuper);
+      }
+      return;
+    }
+    const visible = isRouteVisibleInNav(href);
+    a.classList.toggle('hidden', !visible);
+  });
 
-  const groupLabel = document.getElementById('sidebar-minero-group');
-  if (groupLabel) groupLabel.classList.toggle('hidden', !showMining);
-  ['sidebar-link-minero-explotacion', 'sidebar-link-minero-personal', 'sidebar-link-minero-contable', 'sidebar-link-minero-respel', 'sidebar-link-minero-compensacion'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.classList.toggle('hidden', !showMining);
+  // Ocultar automáticamente cualquier cabecera de grupo cuyas opciones quedaron todas ocultas
+  nav.querySelectorAll('.sidebar-category[data-nav-group]').forEach((hdr) => {
+    const gid = hdr.getAttribute('data-nav-group');
+    const links = Array.from(nav.querySelectorAll(`a.nav-link[data-nav-group="${gid}"]`));
+    const anyVisible = links.some((el) => !el.classList.contains('hidden'));
+    hdr.classList.toggle('hidden', !anyVisible);
   });
 }
 
@@ -412,7 +423,7 @@ function shellOnRoute(hash) {
     if (a.getAttribute('href') === h) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  syncMiningNavVisibility();
+  syncDynamicNavVisibility();
   renderCrumbs(h);
   renderBottomNav(h);
   closeDrawer();
@@ -422,10 +433,11 @@ export function initShell() {
   renderNav();
   bindOnce();
   renderTenantSwitcher();
-  syncMiningNavVisibility();
+  syncDynamicNavVisibility();
   shellOnRoute(currentHash());
 }
 
 window.renderTenantSwitcher = renderTenantSwitcher;
-window.shellSyncMiningVisibility = syncMiningNavVisibility;
+window.shellSyncDynamicNav = syncDynamicNavVisibility;
+window.shellSyncMiningVisibility = syncDynamicNavVisibility;
 window.shellOnRoute = shellOnRoute;

@@ -424,7 +424,7 @@ def mount_api(srv, path, &block)
     is_demo = (req['x-demo-mode'] == 'true') || 
               (req.header['x-demo-mode'] && req.header['x-demo-mode'].first == 'true')
     
-    if is_demo && ['POST', 'PUT', 'PATCH', 'DELETE'].include?(req.request_method) && !path.include?('/api/auth/') && !req.path.include?('/minero-ambiental')
+    if is_demo && ['POST', 'PUT', 'PATCH', 'DELETE'].include?(req.request_method) && !path.include?('/api/auth/') && !req.path.include?('/minero-ambiental') && !req.path.include?('/api/saas')
       res.status = 200
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -1143,13 +1143,14 @@ def merge_database_safely(existing_db, incoming_payload)
     end
   end
 
-  # Preservar tablas server-authoritative del módulo Minero Ambiental (nunca sobrescribir desde /api/save parcial)
+  # Preservar tablas server-authoritative del módulo Minero Ambiental y SaaS Admin (nunca sobrescribir desde /api/save parcial)
   %w[
     mining_exploitation_monthly mining_annual_fbm_metadata mining_payroll_imports
     mining_payroll_employees_monthly mining_workforce_monthly_summary
     mining_employee_absences_monthly mining_accounting_invoices
     mining_respel_catalog mining_respel_records_monthly
     compensacion_especies compensacion_individuos compensacion_bitacora
+    saas_plans company_modules saas_users user_permissions
   ].each do |mkey|
     if existing_db[mkey].is_a?(Array) && !existing_db[mkey].empty?
       merged[mkey] = existing_db[mkey]
@@ -2385,6 +2386,16 @@ end
 # 1. Endpoint: Generar Perfil y Contexto IA de la Empresa (Bloque 1)
 # POST /api/tenants/:id/generate-ai-profile
 require_relative 'server_minero_ambiental'
+require_relative 'server_saas_admin'
+
+mount_api(server, '/api/saas') do |req, res|
+  add_cors_headers(res)
+  if req.request_method == 'OPTIONS'
+    res.status = 200
+  else
+    SaasAdminAPI.handle(req, res)
+  end
+end
 
 mount_api(server, '/api/tenants') do |req, res|
   add_cors_headers(res)
@@ -3468,6 +3479,93 @@ mount_api(server, '/api/auth/login') do |req, res|
       requested_tenant_id = (payload['tenant_id'] || payload['companyId'] || '').to_s.strip
 
       db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
+      SaasAdminAPI.ensure_saas_collections!(db)
+
+      # 0. Verificar primero usuarios internos creados en el Módulo SaaS Nivel 2 (saas_users)
+      saas_auth = SaasAdminAPI.authenticate_saas_user(db, raw_identifier, password)
+      if saas_auth
+        if saas_auth[:error]
+          res.status = saas_auth[:status] || 401
+          res['Content-Type'] = 'application/json; charset=utf-8'
+          res.body = { ok: false, error: saas_auth[:error] }.to_json
+          next
+        end
+        su = saas_auth[:user]
+        semp = saas_auth[:empresa] || {}
+        cid = su['company_id']
+        s_role = SaasAdminAPI.normalize_role(su['role'])
+        eff_rol_code = case s_role
+                       when 'company_admin' then 'ADMIN_PYME'
+                       when 'coordinator' then 'COORDINATOR'
+                       when 'worker' then 'TRABAJADOR'
+                       when 'auditor' then 'AUDITOR'
+                       else 'COORDINATOR'
+                       end
+        eff_rol_label = (SaasAdminAPI::ROLES[s_role] || {})[:label] || 'Usuario Empresa'
+        raw_logo = semp['logo_url'] || semp['logoUrl'] || semp['logo']
+        safe_jwt_logo = raw_logo.to_s.start_with?('data:') ? '' : raw_logo.to_s
+
+        jwt_payload = {
+          user_id: su['id'],
+          email: su['email'],
+          cedula: su['document_id'].to_s,
+          tenant_id: cid,
+          allowed_tenant_ids: [cid],
+          rol: eff_rol_code,
+          role: s_role,
+          razon_social: semp['razonSocial'] || semp['razon_social'] || '',
+          nit: semp['nit'].to_s,
+          logo_url: safe_jwt_logo
+        }
+        signed_token = generate_jwt_token(jwt_payload)
+        eff_access = SaasAdminAPI.compute_effective_access(db, cid, user_id: su['id'], role_hint: s_role, is_super_admin: false)
+
+        # Registrar último ingreso de forma atómica
+        SaasAdminAPI.with_db_write(false) do |wdb|
+          wu = wdb['saas_users'].find { |x| x['id'] == su['id'] }
+          wu['last_login_at'] = SaasAdminAPI.now_bogota if wu
+        end
+
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = {
+          ok: true,
+          status: 'ok',
+          token: signed_token,
+          user: {
+            id: su['id'],
+            user_id: su['id'],
+            company_id: cid,
+            email: su['email'],
+            nombre_completo: su['full_name'],
+            full_name: su['full_name'],
+            document_id: su['document_id'].to_s,
+            job_title: su['job_title'].to_s,
+            role: s_role,
+            rol: eff_rol_label,
+            rol_rls: eff_rol_code,
+            must_change_password: su['must_change_password'] == true,
+            is_saas_user: true
+          },
+          active_tenant_id: cid,
+          allowed_tenant_ids: [cid],
+          rol: eff_rol_code,
+          role: s_role,
+          must_change_password: su['must_change_password'] == true,
+          effective_access: eff_access,
+          active_tenant: {
+            id: semp['id'],
+            tenant_id: semp['id'],
+            razon_social: semp['razonSocial'] || semp['razon_social'],
+            nit: semp['nit'],
+            plan_id: semp['plan_id'],
+            status: semp['status'] || 'ACTIVA',
+            logo_url: raw_logo
+          },
+          memberships: [{ 'user_id' => su['id'], 'tenant_id' => cid, 'rol' => eff_rol_code, 'activo' => true }]
+        }.to_json
+        next
+      end
+
       users = db['users'] || []
       super_admins = db['super_admins'] || []
       memberships = db['user_tenant_memberships'] || []
@@ -3603,6 +3701,16 @@ mount_api(server, '/api/auth/login') do |req, res|
       active_mem = user_mems.find { |m| m['tenant_id'] == active_tenant_id } || user_mems.first
       empresa = empresas.find { |e| e['id'] == active_tenant_id } || empresa_match || {}
 
+      if !is_master_super_admin && (empresa['status'].to_s.upcase == 'SUSPENDIDA' || empresa.dig('acceso', 'estado').to_s.upcase == 'INACTIVO')
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: "Acceso suspendido: La empresa \"#{empresa['razonSocial'] || empresa['razon_social']}\" se encuentra suspendida." }.to_json
+        next
+      end
+
+      raw_emp_logo = empresa['logo_url'] || empresa['logoUrl'] || empresa['logo']
+      safe_jwt_logo = raw_emp_logo.to_s.start_with?('data:') ? '' : raw_emp_logo.to_s
+
       jwt_payload = {
         user_id: user ? user['id'] : "emp-user-#{active_tenant_id}",
         email: effective_email,
@@ -3615,11 +3723,18 @@ mount_api(server, '/api/auth/login') do |req, res|
         cargo_id: active_mem['cargo_id'],
         razon_social: empresa['razon_social'] || empresa['razonSocial'] || empresa['nombre'],
         nit: empresa['nit'],
-        logo_url: empresa['logo_url'] || empresa['logoUrl'] || empresa['logo']
+        logo_url: safe_jwt_logo
       }
 
       signed_token = generate_jwt_token(jwt_payload)
       pg_with_rls_context(active_tenant_id)
+      eff_access = SaasAdminAPI.compute_effective_access(
+        db,
+        is_master_super_admin ? nil : active_tenant_id,
+        user_id: jwt_payload[:user_id],
+        role_hint: effective_rol,
+        is_super_admin: is_master_super_admin
+      )
 
       enriched_memberships = user_mems.map do |m|
         emp_m = empresas.find { |e| e['id'] == m['tenant_id'] } || {}
@@ -3648,6 +3763,7 @@ mount_api(server, '/api/auth/login') do |req, res|
         allowed_tenant_ids: allowed_tenant_ids,
         rol: effective_rol,
         role: effective_rol,
+        effective_access: eff_access,
         active_tenant: {
           id: empresa['id'],
           tenant_id: empresa['id'],

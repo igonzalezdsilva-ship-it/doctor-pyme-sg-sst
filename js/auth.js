@@ -119,14 +119,17 @@ class Auth {
   }
 
   isCompanyAdmin() {
-    return this.session?.rol === 'Administrador Empresa' || this.session?.rol_rls === 'ADMIN_PYME';
+    const r = String(this.session?.role || '').toLowerCase();
+    return r === 'company_admin' || this.session?.rol === 'Administrador Empresa' || this.session?.rol_rls === 'ADMIN_PYME';
   }
 
   isWorker() {
+    if (this.session?.is_saas_user) return false;
     return this.session?.rol === 'Trabajador' || this.session?.rol_rls === 'TRABAJADOR';
   }
 
   isAuditor() {
+    if (this.session?.is_saas_user) return false;
     return this.session?.rol === 'Auditor';
   }
 
@@ -605,10 +608,80 @@ class Auth {
     return res;
   }
 
+  async loginWithServer(identificador, password) {
+    const cleanId = (identificador || '').trim();
+    const cleanPass = (password || '').trim();
+    if (!cleanId || !cleanPass) {
+      return { ok: false, error: 'Por favor ingresa tu correo, usuario corporativo o NIT y tu contraseña.' };
+    }
+
+    // Demo rápido mantiene el flujo local efímero
+    if (['demo', 'demouser', 'demo@doctorpyme.com', 'demo@doctorpyme.co'].includes(cleanId.toLowerCase())) {
+      return this.login(cleanId, cleanPass);
+    }
+
+    try {
+      const resp = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: cleanId, password: cleanPass })
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && data.ok) {
+        const u = data.user || {};
+        const isSa = (u.email || '').toLowerCase() === 'i.gonzalez.dsilva@gmail.com' && String(data.rol || '').toUpperCase() === 'SUPER_ADMIN';
+        const isSaasUser = Boolean(u.is_saas_user);
+        this.session = {
+          user_id: u.id || u.user_id,
+          id: u.id || u.user_id,
+          email: u.email || cleanId,
+          nombre: u.full_name || u.nombre_completo || u.nombre || data.active_tenant?.razon_social || cleanId,
+          cargo: u.job_title || (isSa ? 'Super Administrador & Consultor Principal SST' : (u.rol || 'Usuario Empresa')),
+          rol: isSa ? 'Super Administrador SST' : (u.rol || (data.rol === 'ADMIN_PYME' ? 'Administrador Empresa' : data.rol)),
+          role: data.role || u.role || (isSa ? 'super_admin' : 'company_admin'),
+          rol_rls: data.rol || u.rol_rls || (isSa ? 'SUPER_ADMIN' : 'ADMIN_PYME'),
+          esSuperAdmin: isSa,
+          is_saas_user: isSaasUser,
+          must_change_password: Boolean(data.must_change_password || u.must_change_password),
+          token: data.token,
+          tenant_id: isSa ? null : data.active_tenant_id,
+          empresaId: isSa ? null : data.active_tenant_id,
+          allowed_tenant_ids: data.allowed_tenant_ids || [],
+          razonSocial: data.active_tenant?.razon_social || '',
+          tipo: isSa ? 'institucional' : (isSaasUser ? 'saas_user' : 'empresa'),
+          loginAt: new Date().toISOString()
+        };
+        storage.setItem(AUTH_KEY, JSON.stringify(this.session));
+        storage.removeItem('DOCTOR_PYME_LOGGED_OUT');
+        if (!isSa && data.active_tenant_id && typeof store !== 'undefined' && store.setEmpresaActivaId) {
+          store.setEmpresaActivaId(data.active_tenant_id);
+        }
+        if (data.effective_access && typeof sessionStorage !== 'undefined') {
+          try {
+            const uid = this.session.user_id || this.session.email || 'anon';
+            const cid = isSa ? 'todas' : (data.active_tenant_id || 'todas');
+            sessionStorage.setItem('DP_EFFECTIVE_ACCESS', JSON.stringify({ key: `${uid}::${cid}`, data: data.effective_access }));
+          } catch { /* ignore */ }
+        }
+        return { ok: true, user: this.session };
+      }
+
+      // Si el servidor respondió 401/403 explícitamente (cuenta suspendida, inactiva o clave inválida), no evadir con fallback local
+      if (resp.status === 403 || (resp.status === 401 && data?.error && data.error.includes('Contraseña'))) {
+        return { ok: false, error: data.error };
+      }
+    } catch (e) {
+      console.warn('[Auth] Fallback a login local:', e.message);
+    }
+
+    return this.login(cleanId, cleanPass);
+  }
+
   logout() {
     this.session = null;
     storage.removeItem(AUTH_KEY);
     storage.removeItem('DOCTOR_PYME_SESSION_V1');
+    try { sessionStorage.removeItem('DP_EFFECTIVE_ACCESS'); } catch { /* ignore */ }
     storage.setItem('DOCTOR_PYME_LOGGED_OUT', 'true');
     if (typeof window !== 'undefined' && window.location) {
       window.location.hash = '#login';
@@ -881,17 +954,22 @@ class Auth {
       }
     });
 
-    // Submit Login Administrativo
-    document.getElementById('form-login').addEventListener('submit', (e) => {
+    // Submit Login Administrativo (autenticación real contra servidor + fallback offline)
+    document.getElementById('form-login').addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = document.getElementById('login-email').value;
       const pass = document.getElementById('login-password').value;
-      const res = this.login(email, pass);
+      const submitBtn = document.querySelector('#form-login button[type="submit"]');
+      const errorEl = document.getElementById('login-error');
+      if (submitBtn) submitBtn.disabled = true;
+      if (errorEl) errorEl.classList.add('hidden');
+
+      const res = await this.loginWithServer(email, pass);
+      if (submitBtn) submitBtn.disabled = false;
 
       if (res.ok) {
         onLoginSuccess(res.user);
       } else {
-        const errorEl = document.getElementById('login-error');
         errorEl.innerText = res.error;
         errorEl.classList.remove('hidden');
       }
