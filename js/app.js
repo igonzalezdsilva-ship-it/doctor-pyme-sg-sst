@@ -29,6 +29,7 @@ import {
   renderMineroContable,
   renderMineroRespel
 } from './components/mineroAmbiental.js';
+import { renderMineroCompensacion } from './components/mineroCompensacion.js';
 import { abrirModalIA } from './components/aiAssistant.js';
 import './components/diagramViewer.js';
 import './components/documentViewer.js';
@@ -62,7 +63,8 @@ const routes = {
   '#minero-ambiental/explotacion': renderMineroExplotacion,
   '#minero-ambiental/personal': renderMineroPersonal,
   '#minero-ambiental/contable': renderMineroContable,
-  '#minero-ambiental/respel': renderMineroRespel
+  '#minero-ambiental/respel': renderMineroRespel,
+  '#minero-ambiental/compensacion': renderMineroCompensacion
 };
 
 function mostrarErrorEnPantalla(err) {

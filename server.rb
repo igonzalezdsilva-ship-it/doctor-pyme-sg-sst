@@ -408,6 +408,14 @@ server = WEBrick::HTTPServer.new(
   }
 )
 
+# Habilitar verbos REST completos (PUT, DELETE, PATCH, OPTIONS) en WEBrick::HTTPServlet::ProcHandler
+class WEBrick::HTTPServlet::ProcHandler
+  alias do_PUT do_GET unless method_defined?(:do_PUT)
+  alias do_DELETE do_GET unless method_defined?(:do_DELETE)
+  alias do_PATCH do_GET unless method_defined?(:do_PATCH)
+  alias do_OPTIONS do_GET unless method_defined?(:do_OPTIONS)
+end
+
 def mount_api(srv, path, &block)
   handler = proc do |req, res|
     add_cors_headers(res)
@@ -1033,6 +1041,7 @@ def merge_database_safely(existing_db, incoming_payload)
     mining_payroll_employees_monthly mining_workforce_monthly_summary
     mining_employee_absences_monthly mining_accounting_invoices
     mining_respel_catalog mining_respel_records_monthly
+    compensacion_especies compensacion_individuos compensacion_bitacora
   ].each do |mkey|
     if existing_db[mkey].is_a?(Array) && !existing_db[mkey].empty?
       merged[mkey] = existing_db[mkey]

@@ -62,7 +62,7 @@
   <link rel="stylesheet" href="./css/tokens.css?v=1.0">
   <link rel="stylesheet" href="./css/styles.css?v=2.6">
   <link rel="stylesheet" href="./css/shell.css?v=1.2">
-  <link rel="stylesheet" href="./css/minero.css?v=1.0">
+  <link rel="stylesheet" href="./css/minero.css?v=1.1">
 </head>
 <body class="h-full">
 
@@ -201,11 +201,11 @@
   </div>
 
   <!-- SCRIPT PRINCIPAL DE LA APLICACIÓN -->
-  <script type="module" src="./js/app.js?v=10.2"></script>
+  <script type="module" src="./js/app.js?v=10.3"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=3.8').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=3.9').then((reg) => {
           console.log('[PWA] Service Worker registrado en scope:', reg.scope);
           reg.update();
         }).catch((err) => {

@@ -212,7 +212,28 @@ module MineroAmbientalAPI
     mining_accounting_invoices
     mining_respel_catalog
     mining_respel_records_monthly
+    compensacion_especies
+    compensacion_individuos
+    compensacion_bitacora
   ].freeze
+
+  DEFAULT_COMPENSACION_ESPECIES = [
+    { especie_comun: 'Chilco',  especie_cientifica: 'Baccharis macrantha', prefijo_codigo: 'CHI', meta_individuos: 100 },
+    { especie_comun: 'Hayuelo', especie_cientifica: 'Dodonaea viscosa',    prefijo_codigo: 'HAY', meta_individuos: 90  },
+    { especie_comun: 'Chicalá', especie_cientifica: 'Tecoma stans',        prefijo_codigo: 'CHC', meta_individuos: 80  },
+    { especie_comun: 'Aliso',   especie_cientifica: 'Alnus acuminata',     prefijo_codigo: 'ALI', meta_individuos: 80  },
+    { especie_comun: 'Chilca',  especie_cientifica: 'Baccharis latifolia', prefijo_codigo: 'CHL', meta_individuos: 50  }
+  ].freeze
+
+  COMPENSACION_ESTADOS = %w[SANO OBSERVACION PLAGA_ENFERMEDAD MUERTO REPUESTO].freeze
+
+  COMPENSACION_ESTADO_LABELS = {
+    'SANO' => 'Sano',
+    'OBSERVACION' => 'Estrés hídrico / Observación',
+    'PLAGA_ENFERMEDAD' => 'Presencia de plagas/enfermedad',
+    'MUERTO' => 'Muerto',
+    'REPUESTO' => 'Repuesto'
+  }.freeze
 
   DEFAULT_RESPEL_CATALOG = [
     { waste_name: 'Aceite', respel_code: 'Y8 - Aceites usados', default_unit_label: 'Galones' },
@@ -298,12 +319,289 @@ module MineroAmbientalAPI
     changed
   end
 
+  def self.normalize_compensacion_estado(val)
+    s = val.to_s.strip.upcase.tr('ÁÉÍÓÚ ', 'AEIOU_')
+    return 'REPUESTO' if s.include?('REPUEST') || s.include?('REEMPLAZ')
+    return 'MUERTO' if s.include?('MUERT') || s.include?('SEC') || s.include?('PERDID')
+    return 'PLAGA_ENFERMEDAD' if s.include?('PLAGA') || s.include?('ENFERM') || s.include?('CRITIC') || s.include?('HONGO')
+    return 'OBSERVACION' if s.include?('OBSERV') || s.include?('ESTRES') || s.include?('HIDRIC') || s.include?('REGULAR') || s.include?('ALERTA')
+    'SANO'
+  end
+
+  def self.seed_compensacion_for_tenant!(db, tenant_id)
+    ensure_mining_collections(db)
+    changed = false
+    existing = db['compensacion_especies'].select { |c| c['tenant_id'] == tenant_id }
+    DEFAULT_COMPENSACION_ESPECIES.each_with_index do |item, idx|
+      already = existing.any? { |c| c['especie_comun'].to_s.strip.downcase == item[:especie_comun].downcase }
+      next if already
+      db['compensacion_especies'] << {
+        'id' => "cesp-sys-#{tenant_id.gsub(/[^a-zA-Z0-9]/, '')}-#{idx + 1}",
+        'tenant_id' => tenant_id,
+        'especie_comun' => item[:especie_comun],
+        'especie_cientifica' => item[:especie_cientifica],
+        'prefijo_codigo' => item[:prefijo_codigo],
+        'meta_individuos' => item[:meta_individuos],
+        'es_base_plan' => true,
+        'activo' => true,
+        'created_at' => now_bogota
+      }
+      changed = true
+    end
+    changed
+  end
+
+  def self.next_code_for_prefix(individuos, prefix)
+    pfx = prefix.to_s.gsub(/[^a-zA-Z0-9]/, '').upcase
+    pfx = 'ARB' if pfx.empty?
+    max_num = 0
+    rx = /\A#{Regexp.escape(pfx)}-(\d+)\z/i
+    individuos.each do |ind|
+      m = ind['codificacion'].to_s.strip.match(rx)
+      next unless m
+      n = m[1].to_i
+      max_num = n if n > max_num
+    end
+    format('%s-%03d', pfx, max_num + 1)
+  end
+
+  def self.build_compensacion_dashboard(db, tenant_id, include_bitacora: false)
+    especies = db['compensacion_especies'].select { |e| e['tenant_id'] == tenant_id && e['activo'] != false }
+    individuos = db['compensacion_individuos'].select { |i| i['tenant_id'] == tenant_id }
+    bitacora = db['compensacion_bitacora'].select { |b| b['tenant_id'] == tenant_id }
+
+    bit_by_ind = Hash.new { |h, k| h[k] = [] }
+    bitacora.each { |b| bit_by_ind[b['individuo_id']] << b }
+    bit_by_ind.each_value do |list|
+      list.sort_by! { |b| [b['fecha_actividad'].to_s, b['created_at'].to_s] }
+      list.reverse!
+    end
+
+    enriched_ind = individuos.map do |ind|
+      entries = bit_by_ind[ind['id']] || []
+      latest = entries.first
+      photo_count = entries.sum { |e| Array(e['fotos_urls']).size } + (ind['foto_principal_url'].to_s.empty? ? 0 : 1)
+      ind.merge(
+        'ultimo_mantenimiento' => latest ? latest['fecha_actividad'] : nil,
+        'ultimo_responsable' => latest ? latest['responsable'] : nil,
+        'ultimo_resumen_labores' => latest ? [
+          latest['fertilizacion_aplicada'] ? 'Fertilización' : nil,
+          latest['control_maleza'] ? 'Plateo/Maleza' : nil,
+          latest['podas'] ? 'Podas' : nil,
+          latest['riegos'] ? 'Riego' : nil,
+          latest['es_reposicion'] ? 'Reposición' : nil
+        ].compact : [],
+        'total_registros' => entries.size,
+        'total_fotos' => photo_count
+      )
+    end.sort_by { |i| i['codificacion'].to_s.downcase }
+
+    total_sembrados = enriched_ind.size
+    meta_total = especies.sum { |e| e['meta_individuos'].to_i }
+    meta_total = 400 if meta_total <= 0
+
+    vivos = enriched_ind.count { |i| i['estado_fitosanitario'] != 'MUERTO' }
+    sanos = enriched_ind.count { |i| i['estado_fitosanitario'] == 'SANO' }
+    en_observacion = enriched_ind.count { |i| i['estado_fitosanitario'] == 'OBSERVACION' }
+    con_plaga = enriched_ind.count { |i| i['estado_fitosanitario'] == 'PLAGA_ENFERMEDAD' }
+    alerta_enfermos = en_observacion + con_plaga
+    muertos = enriched_ind.count { |i| i['estado_fitosanitario'] == 'MUERTO' }
+    repuestos = enriched_ind.count { |i| i['estado_fitosanitario'] == 'REPUESTO' || i['estado_reposicion'] == true }
+    mortalidad_total = enriched_ind.count { |i| i['estado_fitosanitario'] == 'MUERTO' || i['estado_fitosanitario'] == 'REPUESTO' || i['estado_reposicion'] == true }
+    supervivencia_pct = total_sembrados > 0 ? ((vivos.to_f / total_sembrados) * 100.0).round(1) : nil
+    cumple_car_90 = supervivencia_pct.nil? ? nil : (supervivencia_pct >= 90.0)
+
+    especies_resumen = especies.map do |esp|
+      sp_inds = enriched_ind.select { |i| i['especie_comun'].to_s.strip.downcase == esp['especie_comun'].to_s.strip.downcase }
+      sp_sem = sp_inds.size
+      sp_vivos = sp_inds.count { |i| i['estado_fitosanitario'] != 'MUERTO' }
+      sp_alerta = sp_inds.count { |i| %w[OBSERVACION PLAGA_ENFERMEDAD].include?(i['estado_fitosanitario']) }
+      sp_muertos = sp_inds.count { |i| i['estado_fitosanitario'] == 'MUERTO' }
+      sp_rep = sp_inds.count { |i| i['estado_fitosanitario'] == 'REPUESTO' || i['estado_reposicion'] == true }
+      meta = esp['meta_individuos'].to_i
+      cumpl = meta > 0 ? ((sp_sem.to_f / meta) * 100.0).round(1) : (sp_sem > 0 ? 100.0 : 0.0)
+      sup = sp_sem > 0 ? ((sp_vivos.to_f / sp_sem) * 100.0).round(1) : nil
+      esp.merge(
+        'sembrados' => sp_sem,
+        'vivos' => sp_vivos,
+        'alerta' => sp_alerta,
+        'muertos' => sp_muertos,
+        'repuestos' => sp_rep,
+        'cumplimiento_pct' => cumpl,
+        'supervivencia_pct' => sup,
+        'siguiente_codigo' => next_code_for_prefix(enriched_ind, esp['prefijo_codigo'])
+      )
+    end
+
+    # Incluir especies extra si existen individuos cargados cuya especie no estaba en catálogo
+    known_names = especies_resumen.map { |e| e['especie_comun'].to_s.strip.downcase }
+    extra_groups = enriched_ind.reject { |i| known_names.include?(i['especie_comun'].to_s.strip.downcase) }
+                               .group_by { |i| i['especie_comun'].to_s.strip }
+    extra_groups.each do |name, sp_inds|
+      next if name.empty?
+      sp_sem = sp_inds.size
+      sp_vivos = sp_inds.count { |i| i['estado_fitosanitario'] != 'MUERTO' }
+      especies_resumen << {
+        'id' => "cesp-extra-#{name.downcase.gsub(/[^a-z0-9]/, '')}",
+        'tenant_id' => tenant_id,
+        'especie_comun' => name,
+        'especie_cientifica' => sp_inds.first['especie_cientifica'].to_s,
+        'prefijo_codigo' => name.gsub(/[^a-zA-Z]/, '')[0, 3].to_s.upcase,
+        'meta_individuos' => 0,
+        'es_base_plan' => false,
+        'sembrados' => sp_sem,
+        'vivos' => sp_vivos,
+        'alerta' => sp_inds.count { |i| %w[OBSERVACION PLAGA_ENFERMEDAD].include?(i['estado_fitosanitario']) },
+        'muertos' => sp_inds.count { |i| i['estado_fitosanitario'] == 'MUERTO' },
+        'repuestos' => sp_inds.count { |i| i['estado_fitosanitario'] == 'REPUESTO' || i['estado_reposicion'] == true },
+        'cumplimiento_pct' => 100.0,
+        'supervivencia_pct' => ((sp_vivos.to_f / sp_sem) * 100.0).round(1),
+        'siguiente_codigo' => next_code_for_prefix(enriched_ind, name.gsub(/[^a-zA-Z]/, '')[0, 3].to_s.upcase)
+      }
+    end
+
+    empresa = (db['empresas'] || []).find { |e| e['id'] == tenant_id } || {}
+
+    result = {
+      ok: true,
+      tenant_id: tenant_id,
+      company_name: empresa['razonSocial'] || empresa['razon_social'] || tenant_id,
+      company_nit: empresa['nit'] || '',
+      plan_info: {
+        documento: 'Plan de Compensación Ambiental 2026 (DOC-AMB-001)',
+        acto_administrativo: 'AUTO DRBC No. 01216000434 (CAR)',
+        predio: 'Predio Los Ochoa Mochuelo II',
+        area_m2: 2165,
+        vigencia: '2026–2031',
+        supervivencia_minima_car: 90
+      },
+      kpis: {
+        total_sembrados: total_sembrados,
+        meta_total: meta_total,
+        avance_siembra_pct: meta_total > 0 ? ((total_sembrados.to_f / meta_total) * 100.0).round(1) : 0.0,
+        vivos: vivos,
+        sanos: sanos,
+        en_observacion: en_observacion,
+        con_plaga: con_plaga,
+        alerta_enfermos: alerta_enfermos,
+        muertos: muertos,
+        repuestos: repuestos,
+        mortalidad_total: mortalidad_total,
+        supervivencia_pct: supervivencia_pct,
+        cumple_car_90: cumple_car_90,
+        total_bitacoras: bitacora.size
+      },
+      especies: especies_resumen,
+      individuos: enriched_ind
+    }
+    result[:bitacora_por_individuo] = bit_by_ind if include_bitacora
+    result
+  end
+
+  def self.build_compensacion_excel(db, tenant_id)
+    dash = build_compensacion_dashboard(db, tenant_id, include_bitacora: true)
+    k = dash[:kpis]
+    pinfo = dash[:plan_info]
+
+    # Hoja 1: RESUMEN_ESPECIES_CAR
+    sh_resumen = [
+      ['PLAN DE COMPENSACIÓN AMBIENTAL — REPORTE CAR', pinfo[:documento], pinfo[:acto_administrativo], pinfo[:predio], "#{pinfo[:area_m2]} m²", "Vigencia #{pinfo[:vigencia]}"],
+      ['Empresa', dash[:company_name], 'NIT', dash[:company_nit], 'Fecha Exportación', Time.now.getlocal('-05:00').strftime('%Y-%m-%d %H:%M')],
+      ['KPIs Generales', "Sembrados: #{k[:total_sembrados]} / #{k[:meta_total]}", "Vivos: #{k[:vivos]}", "Supervivencia: #{k[:supervivencia_pct].nil? ? 'N/A' : "#{k[:supervivencia_pct]}%"}", "En Alerta: #{k[:alerta_enfermos]}", "Muertos: #{k[:muertos]} · Repuestos: #{k[:repuestos]}"],
+      [],
+      ['Especie (Nombre Común)', 'Nombre Científico', 'Prefijo', 'Meta CAR', 'Sembrados', 'Vivos', 'En Alerta / Plaga', 'Muertos', 'Repuestos', '% Cumplimiento Meta', '% Supervivencia'],
+      *dash[:especies].map do |e|
+        [
+          e['especie_comun'],
+          e['especie_cientifica'],
+          e['prefijo_codigo'],
+          e['meta_individuos'].to_i,
+          e['sembrados'].to_i,
+          e['vivos'].to_i,
+          e['alerta'].to_i,
+          e['muertos'].to_i,
+          e['repuestos'].to_i,
+          e['cumplimiento_pct'].to_f,
+          e['supervivencia_pct'].nil? ? 'N/A' : e['supervivencia_pct'].to_f
+        ]
+      end,
+      [
+        'TOTAL PLAN COMPENSACIÓN', '', '',
+        k[:meta_total], k[:total_sembrados], k[:vivos], k[:alerta_enfermos], k[:muertos], k[:repuestos],
+        k[:avance_siembra_pct], k[:supervivencia_pct].nil? ? 'N/A' : k[:supervivencia_pct]
+      ]
+    ]
+
+    # Hoja 2: INVENTARIO_INDIVIDUOS
+    sh_inv = [
+      ['Codificación', 'Especie Común', 'Nombre Científico', 'Fecha de Siembra', 'Estado Fitosanitario', 'Altura Inicial (cm)', 'Altura Actual (cm)', 'Crecimiento (cm)', 'Repuesto', 'Último Mantenimiento', 'Responsable Últ. Visita', 'Registros Bitácora', 'N° Fotos', 'Observaciones'],
+      *dash[:individuos].map do |i|
+        h_ini = i['altura_inicial'].to_f.round(1)
+        h_act = i['altura_actual'].to_f.round(1)
+        [
+          i['codificacion'],
+          i['especie_comun'],
+          i['especie_cientifica'],
+          i['fecha_siembra'],
+          COMPENSACION_ESTADO_LABELS[i['estado_fitosanitario']] || i['estado_fitosanitario'],
+          h_ini,
+          h_act,
+          (h_act - h_ini).round(1),
+          (i['estado_reposicion'] || i['estado_fitosanitario'] == 'REPUESTO') ? 'Sí' : 'No',
+          i['ultimo_mantenimiento'].to_s,
+          i['ultimo_responsable'].to_s,
+          i['total_registros'].to_i,
+          i['total_fotos'].to_i,
+          i['observaciones'].to_s
+        ]
+      end
+    ]
+
+    # Hoja 3: BITACORA_MANTENIMIENTO
+    ind_map = dash[:individuos].each_with_object({}) { |i, h| h[i['id']] = i }
+    all_bits = dash[:bitacora_por_individuo].values.flatten.sort_by { |b| [b['fecha_actividad'].to_s, b['created_at'].to_s] }.reverse
+    sh_bit = [
+      ['Codificación', 'Especie', 'Fecha Actividad', 'Responsable', 'Estado Evaluado', 'Fertilización', 'Detalle Fertilización', 'Control Maleza', 'Tipo / Detalle Maleza', 'Podas', 'Tipo / Detalle Podas', 'Riegos', 'Detalle Riegos', 'Altura (cm)', 'Reposición', 'N° Fotos', 'Observaciones'],
+      *all_bits.map do |b|
+        ind = ind_map[b['individuo_id']] || {}
+        maleza_info = [b['control_maleza_tipo'], b['control_maleza_detalle']].reject { |x| x.to_s.strip.empty? }.join(' - ')
+        podas_info = [b['podas_tipo'], b['podas_detalle']].reject { |x| x.to_s.strip.empty? }.join(' - ')
+        [
+          ind['codificacion'].to_s,
+          ind['especie_comun'].to_s,
+          b['fecha_actividad'].to_s,
+          b['responsable'].to_s,
+          COMPENSACION_ESTADO_LABELS[b['estado_fitosanitario']] || b['estado_fitosanitario'].to_s,
+          b['fertilizacion_aplicada'] ? 'Sí' : 'No',
+          b['fertilizacion_detalle'].to_s,
+          b['control_maleza'] ? 'Sí' : 'No',
+          maleza_info,
+          b['podas'] ? 'Sí' : 'No',
+          podas_info,
+          b['riegos'] ? 'Sí' : 'No',
+          b['riegos_detalle'].to_s,
+          b['altura_registrada'].nil? ? '' : b['altura_registrada'].to_f.round(1),
+          b['es_reposicion'] ? 'Sí' : 'No',
+          Array(b['fotos_urls']).size,
+          b['observaciones'].to_s
+        ]
+      end
+    ]
+
+    PureRubyXlsx.build([
+      { name: 'RESUMEN_ESPECIES_CAR', rows: sh_resumen, header_rows: [0, 4] },
+      { name: 'INVENTARIO_INDIVIDUOS', rows: sh_inv, header_rows: [0] },
+      { name: 'BITACORA_MANTENIMIENTO', rows: sh_bit, header_rows: [0] }
+    ])
+  end
+
   def self.load_db(is_demo, tenant_id)
     if is_demo
       @@demo_store[tenant_id] ||= begin
         base = { 'empresas' => [{ 'id' => tenant_id, 'razonSocial' => 'Empresa Demo Minera S.A.S.', 'nit' => '900000000-1', 'has_mining_license' => true }] }
         ensure_mining_collections(base)
         seed_respel_for_tenant!(base, tenant_id)
+        seed_compensacion_for_tenant!(base, tenant_id)
         base
       end
       return @@demo_store[tenant_id]
@@ -798,6 +1096,8 @@ module MineroAmbientalAPI
                when '.pdf' then 'application/pdf'
                when '.png' then 'image/png'
                when '.jpg', '.jpeg' then 'image/jpeg'
+               when '.webp' then 'image/webp'
+               when '.gif' then 'image/gif'
                when '.csv' then 'text/csv; charset=utf-8'
                else 'application/octet-stream'
                end
@@ -1407,6 +1707,429 @@ module MineroAmbientalAPI
         rec_id = $2
         with_db_write(is_demo, tenant_id) do |db|
           db['mining_respel_records_monthly'].reject! { |r| r['tenant_id'] == tenant_id && r['id'] == rec_id }
+        end
+        return json_res(res, 200, { ok: true })
+      end
+
+      # 8. MENÚ 5: COMPENSACIÓN AMBIENTAL (CAR — DOC-AMB-001)
+      if method == 'GET' && subpath == '/compensacion'
+        include_bit = (req.query && req.query['include_bitacora'].to_s == 'true')
+        data = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          seed_compensacion_for_tenant!(db, tenant_id)
+          data = build_compensacion_dashboard(db, tenant_id, include_bitacora: include_bit)
+        end
+        return json_res(res, 200, data)
+      end
+
+      if method == 'GET' && subpath == '/compensacion/export-excel'
+        db = load_db(is_demo, tenant_id)
+        seed_compensacion_for_tenant!(db, tenant_id)
+        emp = (db['empresas'] || []).find { |e| e['id'] == tenant_id } || {}
+        emp_slug = (emp['razonSocial'] || tenant_id).to_s.gsub(/[^a-zA-Z0-9_-]+/, '_').gsub(/\A_|_\z/, '')
+        fecha_str = Time.now.getlocal('-05:00').strftime('%Y%m%d')
+        xlsx_bytes = build_compensacion_excel(db, tenant_id)
+        res.status = 200
+        res['Content-Type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        res['Content-Disposition'] = "attachment; filename=\"Compensacion_Ambiental_CAR_#{emp_slug}_#{fecha_str}.xlsx\""
+        res['Content-Length'] = xlsx_bytes.bytesize.to_s
+        res.body = xlsx_bytes
+        return
+      end
+
+      if method == 'POST' && subpath == '/compensacion/especies'
+        payload = JSON.parse(req.body) rescue {}
+        comun = payload['especie_comun'].to_s.strip
+        cientifica = payload['especie_cientifica'].to_s.strip
+        return json_res(res, 400, { ok: false, error: 'El nombre común de la especie es obligatorio.' }) if comun.empty?
+
+        meta = [payload['meta_individuos'].to_i, 0].max
+        prefijo = payload['prefijo_codigo'].to_s.strip.gsub(/[^a-zA-Z0-9]/, '').upcase
+        prefijo = comun.tr('ÁÉÍÓÚáéíóúÑñ', 'AEIOUaeiouNn').gsub(/[^a-zA-Z]/, '')[0, 3].to_s.upcase if prefijo.empty?
+        prefijo = 'ARB' if prefijo.empty?
+
+        created = nil
+        already = false
+        with_db_write(is_demo, tenant_id) do |db|
+          seed_compensacion_for_tenant!(db, tenant_id)
+          existing = db['compensacion_especies'].find { |e| e['tenant_id'] == tenant_id && e['especie_comun'].to_s.strip.downcase == comun.downcase }
+          if existing
+            existing['activo'] = true
+            existing['especie_cientifica'] = cientifica unless cientifica.empty?
+            existing['meta_individuos'] = meta if payload.key?('meta_individuos')
+            existing['prefijo_codigo'] = prefijo unless payload['prefijo_codigo'].to_s.strip.empty?
+            created = existing
+            already = true
+          else
+            created = {
+              'id' => "cesp-#{SecureRandom.hex(8)}",
+              'tenant_id' => tenant_id,
+              'especie_comun' => comun,
+              'especie_cientifica' => cientifica.empty? ? comun : cientifica,
+              'prefijo_codigo' => prefijo,
+              'meta_individuos' => meta,
+              'es_base_plan' => false,
+              'activo' => true,
+              'created_at' => now_bogota
+            }
+            db['compensacion_especies'] << created
+          end
+        end
+        return json_res(res, already ? 200 : 201, { ok: true, especie: created, already_existed: already })
+      end
+
+      if method == 'POST' && subpath == '/compensacion/individuos'
+        payload = JSON.parse(req.body) rescue {}
+        cod = payload['codificacion'].to_s.strip.upcase
+        esp_comun = payload['especie_comun'].to_s.strip
+        esp_cient = payload['especie_cientifica'].to_s.strip
+        f_siembra = payload['fecha_siembra'].to_s.strip
+        f_siembra = Time.now.getlocal('-05:00').strftime('%Y-%m-%d') if f_siembra.empty?
+        return json_res(res, 400, { ok: false, error: 'La codificación y la especie son obligatorias.' }) if cod.empty? || esp_comun.empty?
+
+        estado = normalize_compensacion_estado(payload['estado_fitosanitario'])
+        h_ini = [payload['altura_inicial'].to_f, 0.0].max.round(1)
+        h_act = payload['altura_actual'].to_s.strip.empty? ? h_ini : [payload['altura_actual'].to_f, 0.0].max.round(1)
+        repuesto = (estado == 'REPUESTO') || (payload['estado_reposicion'] == true)
+
+        yr = f_siembra =~ /\A(\d{4})-(\d{2})/ ? $1.to_i : Time.now.year
+        mo = f_siembra =~ /\A(\d{4})-(\d{2})/ ? $2.to_i : Time.now.month
+        foto_key = nil
+        if payload['foto_principal_base64'] && !payload['foto_principal_base64'].to_s.empty?
+          raw_fn = payload['foto_principal_name'].to_s.strip
+          raw_fn = "#{cod}_siembra.jpg" if raw_fn.empty?
+          foto_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'compensacion_individuos', "#{SecureRandom.hex(3)}_#{raw_fn}", payload['foto_principal_base64'], true)
+        end
+
+        created = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          seed_compensacion_for_tenant!(db, tenant_id)
+          dup = db['compensacion_individuos'].any? { |i| i['tenant_id'] == tenant_id && i['codificacion'].to_s.strip.downcase == cod.downcase }
+          return json_res(res, 409, { ok: false, error: "Ya existe un individuo registrado con la codificación #{cod}." }) if dup
+
+          cat = db['compensacion_especies'].find { |e| e['tenant_id'] == tenant_id && e['especie_comun'].to_s.strip.downcase == esp_comun.downcase }
+          esp_cient = cat['especie_cientifica'] if esp_cient.empty? && cat
+
+          created = {
+            'id' => "cind-#{SecureRandom.hex(8)}",
+            'tenant_id' => tenant_id,
+            'codificacion' => cod,
+            'especie_comun' => cat ? cat['especie_comun'] : esp_comun,
+            'especie_cientifica' => esp_cient.empty? ? esp_comun : esp_cient,
+            'fecha_siembra' => f_siembra,
+            'estado_fitosanitario' => estado,
+            'altura_inicial' => h_ini,
+            'altura_actual' => h_act,
+            'foto_principal_url' => foto_key,
+            'estado_reposicion' => repuesto,
+            'observaciones' => payload['observaciones'].to_s.strip,
+            'created_by' => user_id,
+            'created_at' => now_bogota,
+            'updated_at' => now_bogota
+          }
+          db['compensacion_individuos'] << created
+        end
+        return json_res(res, 201, { ok: true, individuo: created })
+      end
+
+      if method == 'POST' && subpath == '/compensacion/individuos/bulk'
+        payload = JSON.parse(req.body) rescue {}
+        mode = payload['mode'].to_s.strip.downcase
+        created_count = 0
+        updated_count = 0
+        today_str = Time.now.getlocal('-05:00').strftime('%Y-%m-%d')
+
+        with_db_write(is_demo, tenant_id) do |db|
+          seed_compensacion_for_tenant!(db, tenant_id)
+          catalog = db['compensacion_especies'].select { |e| e['tenant_id'] == tenant_id && e['activo'] != false }
+
+          if mode == 'batch'
+            esp_comun = payload['especie_comun'].to_s.strip
+            return json_res(res, 400, { ok: false, error: 'Selecciona una especie para generar el lote.' }) if esp_comun.empty?
+            count = [[payload['count'].to_i, 1].max, 200].min
+            f_siembra = payload['fecha_siembra'].to_s.strip
+            f_siembra = today_str if f_siembra.empty?
+            h_ini = [payload['altura_inicial'].to_f, 0.0].max.round(1)
+            estado = normalize_compensacion_estado(payload['estado_fitosanitario'])
+            obs = payload['observaciones'].to_s.strip
+
+            cat = catalog.find { |e| e['especie_comun'].to_s.strip.downcase == esp_comun.downcase }
+            prefijo = payload['prefijo_codigo'].to_s.strip.upcase
+            prefijo = cat['prefijo_codigo'] if prefijo.empty? && cat
+            prefijo = esp_comun.gsub(/[^a-zA-Z]/, '')[0, 3].to_s.upcase if prefijo.empty?
+            prefijo = 'ARB' if prefijo.empty?
+            esp_cient = cat ? cat['especie_cientifica'] : (payload['especie_cientifica'].to_s.strip.empty? ? esp_comun : payload['especie_cientifica'].to_s.strip)
+
+            tenant_inds = db['compensacion_individuos'].select { |i| i['tenant_id'] == tenant_id }
+            count.times do
+              cod = next_code_for_prefix(tenant_inds, prefijo)
+              rec = {
+                'id' => "cind-#{SecureRandom.hex(8)}",
+                'tenant_id' => tenant_id,
+                'codificacion' => cod,
+                'especie_comun' => cat ? cat['especie_comun'] : esp_comun,
+                'especie_cientifica' => esp_cient,
+                'fecha_siembra' => f_siembra,
+                'estado_fitosanitario' => estado,
+                'altura_inicial' => h_ini,
+                'altura_actual' => h_ini,
+                'foto_principal_url' => nil,
+                'estado_reposicion' => (estado == 'REPUESTO'),
+                'observaciones' => obs,
+                'created_by' => user_id,
+                'created_at' => now_bogota,
+                'updated_at' => now_bogota
+              }
+              db['compensacion_individuos'] << rec
+              tenant_inds << rec
+              created_count += 1
+            end
+          else
+            csv_text = payload['csv_text'].to_s.sub(/\A\xEF\xBB\xBF/, '')
+            return json_res(res, 400, { ok: false, error: 'Proporciona un archivo CSV válido con registros de árboles.' }) if csv_text.strip.empty?
+            sep = csv_text.lines.first.to_s.count(';') > csv_text.lines.first.to_s.count(',') ? ';' : ','
+            tenant_inds = db['compensacion_individuos'].select { |i| i['tenant_id'] == tenant_id }
+
+            CSV.parse(csv_text, headers: true, col_sep: sep) do |row|
+              h = {}
+              row.headers.each_with_index { |k, i| h[k.to_s.strip.downcase.tr('áéíóú ', 'aeiou_')] = row[i].to_s.strip }
+              esp_comun = h['especie_comun'] || h['especie'] || h['nombre_comun'] || ''
+              cod = (h['codificacion'] || h['codigo'] || h['code'] || '').upcase
+              next if esp_comun.empty? && cod.empty?
+
+              cat = catalog.find { |e| e['especie_comun'].to_s.strip.downcase == esp_comun.downcase }
+              if cod.empty?
+                pfx = cat ? cat['prefijo_codigo'] : esp_comun.gsub(/[^a-zA-Z]/, '')[0, 3].to_s.upcase
+                cod = next_code_for_prefix(tenant_inds, pfx)
+              end
+              esp_comun = cat['especie_comun'] if cat
+              esp_cient = (h['especie_cientifica'] || h['nombre_cientifico'] || '').strip
+              esp_cient = cat['especie_cientifica'] if esp_cient.empty? && cat
+              esp_cient = esp_comun if esp_cient.empty?
+              f_siembra = (h['fecha_siembra'] || h['fecha'] || '').strip
+              f_siembra = today_str if f_siembra.empty?
+              h_ini = [(h['altura_inicial'] || h['altura_inicial_cm'] || '30').to_f, 0.0].max.round(1)
+              h_act_raw = h['altura_actual'] || h['altura_actual_cm'] || h['altura'] || ''
+              h_act = h_act_raw.empty? ? h_ini : [h_act_raw.to_f, 0.0].max.round(1)
+              estado = normalize_compensacion_estado(h['estado_fitosanitario'] || h['estado'] || 'SANO')
+              obs = (h['observaciones'] || h['notas'] || '').strip
+
+              idx = db['compensacion_individuos'].index { |i| i['tenant_id'] == tenant_id && i['codificacion'].to_s.strip.downcase == cod.downcase }
+              if idx
+                orig = db['compensacion_individuos'][idx]
+                db['compensacion_individuos'][idx] = orig.merge(
+                  'especie_comun' => esp_comun.empty? ? orig['especie_comun'] : esp_comun,
+                  'especie_cientifica' => esp_cient.empty? ? orig['especie_cientifica'] : esp_cient,
+                  'fecha_siembra' => f_siembra,
+                  'estado_fitosanitario' => estado,
+                  'altura_inicial' => h_ini,
+                  'altura_actual' => h_act,
+                  'estado_reposicion' => orig['estado_reposicion'] || (estado == 'REPUESTO'),
+                  'observaciones' => obs.empty? ? orig['observaciones'] : obs,
+                  'updated_at' => now_bogota
+                )
+                updated_count += 1
+              else
+                rec = {
+                  'id' => "cind-#{SecureRandom.hex(8)}",
+                  'tenant_id' => tenant_id,
+                  'codificacion' => cod,
+                  'especie_comun' => esp_comun.empty? ? 'Nativa' : esp_comun,
+                  'especie_cientifica' => esp_cient,
+                  'fecha_siembra' => f_siembra,
+                  'estado_fitosanitario' => estado,
+                  'altura_inicial' => h_ini,
+                  'altura_actual' => h_act,
+                  'foto_principal_url' => nil,
+                  'estado_reposicion' => (estado == 'REPUESTO'),
+                  'observaciones' => obs,
+                  'created_by' => user_id,
+                  'created_at' => now_bogota,
+                  'updated_at' => now_bogota
+                }
+                db['compensacion_individuos'] << rec
+                tenant_inds << rec
+                created_count += 1
+              end
+            end
+          end
+        end
+        return json_res(res, 200, { ok: true, created_count: created_count, updated_count: updated_count })
+      end
+
+      if method == 'PUT' && subpath =~ %r{\A/compensacion/individuos/([^/]+)\z}
+        ind_id = $1
+        payload = JSON.parse(req.body) rescue {}
+        updated = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          idx = db['compensacion_individuos'].index { |i| i['tenant_id'] == tenant_id && i['id'] == ind_id }
+          return json_res(res, 404, { ok: false, error: 'Individuo arbóreo no encontrado.' }) unless idx
+          orig = db['compensacion_individuos'][idx]
+
+          new_cod = payload['codificacion'].to_s.strip.upcase
+          new_cod = orig['codificacion'] if new_cod.empty?
+          if new_cod.downcase != orig['codificacion'].to_s.downcase
+            dup = db['compensacion_individuos'].any? { |i| i['tenant_id'] == tenant_id && i['id'] != ind_id && i['codificacion'].to_s.strip.downcase == new_cod.downcase }
+            return json_res(res, 409, { ok: false, error: "Ya existe otro individuo con la codificación #{new_cod}." }) if dup
+          end
+
+          esp_comun = payload['especie_comun'].to_s.strip
+          esp_comun = orig['especie_comun'] if esp_comun.empty?
+          esp_cient = payload['especie_cientifica'].to_s.strip
+          if esp_cient.empty?
+            cat = db['compensacion_especies'].find { |e| e['tenant_id'] == tenant_id && e['especie_comun'].to_s.strip.downcase == esp_comun.downcase }
+            esp_cient = cat ? cat['especie_cientifica'] : orig['especie_cientifica']
+          end
+
+          f_siembra = payload['fecha_siembra'].to_s.strip
+          f_siembra = orig['fecha_siembra'] if f_siembra.empty?
+          estado = payload.key?('estado_fitosanitario') ? normalize_compensacion_estado(payload['estado_fitosanitario']) : orig['estado_fitosanitario']
+          h_ini = payload.key?('altura_inicial') ? [payload['altura_inicial'].to_f, 0.0].max.round(1) : orig['altura_inicial'].to_f
+          h_act = payload.key?('altura_actual') ? [payload['altura_actual'].to_f, 0.0].max.round(1) : orig['altura_actual'].to_f
+
+          foto_key = orig['foto_principal_url']
+          if payload['foto_principal_base64'] && !payload['foto_principal_base64'].to_s.empty?
+            yr = f_siembra =~ /\A(\d{4})-(\d{2})/ ? $1.to_i : Time.now.year
+            mo = f_siembra =~ /\A(\d{4})-(\d{2})/ ? $2.to_i : Time.now.month
+            raw_fn = payload['foto_principal_name'].to_s.strip
+            raw_fn = "#{new_cod}_principal.jpg" if raw_fn.empty?
+            foto_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'compensacion_individuos', "#{SecureRandom.hex(3)}_#{raw_fn}", payload['foto_principal_base64'], true)
+          end
+
+          rep_flag = if payload.key?('estado_reposicion')
+                       payload['estado_reposicion'] == true || estado == 'REPUESTO'
+                     else
+                       orig['estado_reposicion'] == true || estado == 'REPUESTO'
+                     end
+
+          updated = orig.merge(
+            'codificacion' => new_cod,
+            'especie_comun' => esp_comun,
+            'especie_cientifica' => esp_cient,
+            'fecha_siembra' => f_siembra,
+            'estado_fitosanitario' => estado,
+            'altura_inicial' => h_ini,
+            'altura_actual' => h_act,
+            'foto_principal_url' => foto_key,
+            'estado_reposicion' => rep_flag,
+            'observaciones' => payload.key?('observaciones') ? payload['observaciones'].to_s.strip : orig['observaciones'],
+            'updated_at' => now_bogota
+          )
+          db['compensacion_individuos'][idx] = updated
+        end
+        return json_res(res, 200, { ok: true, individuo: updated })
+      end
+
+      if method == 'DELETE' && subpath =~ %r{\A/compensacion/individuos/([^/]+)\z}
+        ind_id = $1
+        with_db_write(is_demo, tenant_id) do |db|
+          db['compensacion_individuos'].reject! { |i| i['tenant_id'] == tenant_id && i['id'] == ind_id }
+          db['compensacion_bitacora'].reject! { |b| b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id }
+        end
+        return json_res(res, 200, { ok: true })
+      end
+
+      if method == 'GET' && subpath =~ %r{\A/compensacion/individuos/([^/]+)/bitacora\z}
+        ind_id = $1
+        db = load_db(is_demo, tenant_id)
+        ind = db['compensacion_individuos'].find { |i| i['tenant_id'] == tenant_id && i['id'] == ind_id }
+        return json_res(res, 404, { ok: false, error: 'Individuo arbóreo no encontrado.' }) unless ind
+
+        entries = db['compensacion_bitacora']
+          .select { |b| b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id }
+          .sort_by { |b| [b['fecha_actividad'].to_s, b['created_at'].to_s] }
+          .reverse
+
+        # Serie cronológica ascendente de alturas para graficar evolución
+        altura_historia = []
+        altura_historia << { fecha: ind['fecha_siembra'], altura_cm: ind['altura_inicial'].to_f.round(1), origen: 'Siembra' } if ind['altura_inicial'].to_f > 0
+        entries.reverse.each do |e|
+          next if e['altura_registrada'].nil?
+          altura_historia << { fecha: e['fecha_actividad'], altura_cm: e['altura_registrada'].to_f.round(1), origen: 'Bitácora' }
+        end
+        if altura_historia.size <= 1 && ind['altura_actual'].to_f > 0 && ind['altura_actual'].to_f != ind['altura_inicial'].to_f
+          altura_historia << { fecha: Time.now.getlocal('-05:00').strftime('%Y-%m-%d'), altura_cm: ind['altura_actual'].to_f.round(1), origen: 'Actual' }
+        end
+
+        return json_res(res, 200, { ok: true, individuo: ind, bitacora: entries, altura_historia: altura_historia })
+      end
+
+      if method == 'POST' && subpath =~ %r{\A/compensacion/individuos/([^/]+)/bitacora\z}
+        ind_id = $1
+        payload = JSON.parse(req.body) rescue {}
+        responsable = payload['responsable'].to_s.strip
+        return json_res(res, 400, { ok: false, error: 'El nombre del responsable es obligatorio.' }) if responsable.empty?
+
+        f_act = payload['fecha_actividad'].to_s.strip
+        f_act = Time.now.getlocal('-05:00').strftime('%Y-%m-%d') if f_act.empty?
+        yr = f_act =~ /\A(\d{4})-(\d{2})/ ? $1.to_i : Time.now.year
+        mo = f_act =~ /\A(\d{4})-(\d{2})/ ? $2.to_i : Time.now.month
+
+        es_rep = (payload['es_reposicion'] == true || payload['es_reposicion'].to_s.downcase == 'true')
+        estado = normalize_compensacion_estado(payload['estado_fitosanitario'])
+        estado = 'REPUESTO' if es_rep && %w[MUERTO SANO].include?(estado)
+
+        altura_raw = payload['altura_registrada'].to_s.strip
+        altura_val = altura_raw.empty? ? nil : [altura_raw.to_f, 0.0].max.round(1)
+
+        fotos_guardadas = []
+        Array(payload['fotos_base64']).each_with_index do |fobj, idx|
+          next unless fobj.is_a?(Hash) && !fobj['base64'].to_s.empty?
+          raw_fn = fobj['name'].to_s.strip
+          raw_fn = "evidencia_#{idx + 1}.jpg" if raw_fn.empty?
+          key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'compensacion_bitacora', "#{SecureRandom.hex(3)}_#{idx + 1}_#{raw_fn}", fobj['base64'], true)
+          fotos_guardadas << { 'url' => key, 'nombre' => raw_fn, 'fecha' => f_act }
+        end
+
+        created = nil
+        updated_ind = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          idx = db['compensacion_individuos'].index { |i| i['tenant_id'] == tenant_id && i['id'] == ind_id }
+          return json_res(res, 404, { ok: false, error: 'Individuo arbóreo no encontrado.' }) unless idx
+
+          created = {
+            'id' => "cbit-#{SecureRandom.hex(8)}",
+            'tenant_id' => tenant_id,
+            'individuo_id' => ind_id,
+            'fecha_actividad' => f_act,
+            'responsable' => responsable,
+            'estado_fitosanitario' => estado,
+            'fertilizacion_aplicada' => payload['fertilizacion_aplicada'] == true,
+            'fertilizacion_detalle' => payload['fertilizacion_detalle'].to_s.strip,
+            'control_maleza' => payload['control_maleza'] == true,
+            'control_maleza_tipo' => payload['control_maleza_tipo'].to_s.strip,
+            'control_maleza_detalle' => payload['control_maleza_detalle'].to_s.strip,
+            'podas' => payload['podas'] == true,
+            'podas_tipo' => payload['podas_tipo'].to_s.strip,
+            'podas_detalle' => payload['podas_detalle'].to_s.strip,
+            'riegos' => payload['riegos'] == true,
+            'riegos_detalle' => payload['riegos_detalle'].to_s.strip,
+            'altura_registrada' => altura_val,
+            'es_reposicion' => es_rep,
+            'observaciones' => payload['observaciones'].to_s.strip,
+            'fotos_urls' => fotos_guardadas,
+            'created_by' => user_id,
+            'created_at' => now_bogota
+          }
+          db['compensacion_bitacora'] << created
+
+          orig = db['compensacion_individuos'][idx]
+          updated_ind = orig.merge(
+            'estado_fitosanitario' => estado,
+            'altura_actual' => altura_val.nil? ? orig['altura_actual'] : altura_val,
+            'estado_reposicion' => orig['estado_reposicion'] == true || es_rep || estado == 'REPUESTO',
+            'updated_at' => now_bogota
+          )
+          db['compensacion_individuos'][idx] = updated_ind
+        end
+        return json_res(res, 201, { ok: true, entry: created, individuo: updated_ind })
+      end
+
+      if method == 'DELETE' && subpath =~ %r{\A/compensacion/individuos/([^/]+)/bitacora/([^/]+)\z}
+        ind_id = $1
+        entry_id = $2
+        with_db_write(is_demo, tenant_id) do |db|
+          db['compensacion_bitacora'].reject! { |b| b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id && b['id'] == entry_id }
         end
         return json_res(res, 200, { ok: true })
       end

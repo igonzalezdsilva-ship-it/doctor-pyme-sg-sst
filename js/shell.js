@@ -36,7 +36,8 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
   mountain: '<path d="m8 3 4 8 5-5 5 15H2L8 3z"/><path d="M4.14 15.08c2.62-1.57 5.24-1.43 7.86.42 2.74 1.94 5.49 2 8.23.19"/>',
   receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>',
-  flask: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>'
+  flask: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>',
+  tree: '<path d="M12 22v-7"/><path d="M17 15H7l5-12 5 12Z"/><path d="M15 19H9"/>'
 };
 
 function svg(name, cls = '') {
@@ -74,7 +75,8 @@ const NAV_GROUPS = [
     { href: '#minero-ambiental/explotacion', id: 'sidebar-link-minero-explotacion', title: 'Explotación', icon: 'mountain' },
     { href: '#minero-ambiental/personal', id: 'sidebar-link-minero-personal', title: 'Personal', icon: 'users' },
     { href: '#minero-ambiental/contable', id: 'sidebar-link-minero-contable', title: 'Contable', icon: 'receipt' },
-    { href: '#minero-ambiental/respel', id: 'sidebar-link-minero-respel', title: 'RESPEL', icon: 'flask' }
+    { href: '#minero-ambiental/respel', id: 'sidebar-link-minero-respel', title: 'RESPEL', icon: 'flask' },
+    { href: '#minero-ambiental/compensacion', id: 'sidebar-link-minero-compensacion', title: 'Compensación', icon: 'tree' }
   ] },
   { id: 'docs', label: 'Documentos y auditoría', items: [
     { href: '#documentos', title: 'Gestión documental', icon: 'file' },
@@ -397,7 +399,7 @@ function syncMiningNavVisibility() {
 
   const groupLabel = document.getElementById('sidebar-minero-group');
   if (groupLabel) groupLabel.classList.toggle('hidden', !showMining);
-  ['sidebar-link-minero-explotacion', 'sidebar-link-minero-personal', 'sidebar-link-minero-contable', 'sidebar-link-minero-respel'].forEach((id) => {
+  ['sidebar-link-minero-explotacion', 'sidebar-link-minero-personal', 'sidebar-link-minero-contable', 'sidebar-link-minero-respel', 'sidebar-link-minero-compensacion'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', !showMining);
   });
