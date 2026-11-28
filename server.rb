@@ -3556,9 +3556,11 @@ mount_api(server, '/api/auth/login') do |req, res|
             id: semp['id'],
             tenant_id: semp['id'],
             razon_social: semp['razonSocial'] || semp['razon_social'],
+            razonSocial: semp['razonSocial'] || semp['razon_social'],
             nit: semp['nit'],
             plan_id: semp['plan_id'],
             status: semp['status'] || 'ACTIVA',
+            has_mining_license: semp['has_mining_license'] == true,
             logo_url: raw_logo
           },
           memberships: [{ 'user_id' => su['id'], 'tenant_id' => cid, 'rol' => eff_rol_code, 'activo' => true }]

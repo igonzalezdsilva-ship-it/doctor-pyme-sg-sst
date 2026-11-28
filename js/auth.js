@@ -646,8 +646,13 @@ class Auth {
           token: data.token,
           tenant_id: isSa ? null : data.active_tenant_id,
           empresaId: isSa ? null : data.active_tenant_id,
+          companyId: isSa ? null : data.active_tenant_id,
           allowed_tenant_ids: data.allowed_tenant_ids || [],
           razonSocial: data.active_tenant?.razon_social || '',
+          active_tenant: isSa ? null : (data.active_tenant ? {
+            ...data.active_tenant,
+            razonSocial: data.active_tenant.razon_social || data.active_tenant.razonSocial || ''
+          } : null),
           tipo: isSa ? 'institucional' : (isSaasUser ? 'saas_user' : 'empresa'),
           loginAt: new Date().toISOString()
         };

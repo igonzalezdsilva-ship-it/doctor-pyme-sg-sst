@@ -1985,8 +1985,20 @@ class Store {
         return allowed.length === 1 ? allowed[0] : null;
       }
 
-      // Empresa Cliente (ADMIN_PYME / Administrador Empresa) y Trabajador: aislamiento estricto incluso en escritorio
-      if (rol === 'ADMINISTRADOR EMPRESA' || rolRls === 'ADMIN_PYME' || rol === 'TRABAJADOR' || rolRls === 'TRABAJADOR' || session.tipo === 'empresa' || session.tipo === 'trabajador') {
+      // Usuarios SaaS Nivel 2 (company_admin, coordinator, worker, auditor), Empresa Cliente y Trabajador:
+      // aislamiento estricto a su única empresa asignada (incluye protección multi-tenant para auditores de empresa)
+      if (
+        session.is_saas_user === true ||
+        session.tipo === 'saas_user' ||
+        session.tipo === 'empresa' ||
+        session.tipo === 'trabajador' ||
+        ['company_admin', 'coordinator', 'worker', 'auditor'].includes(String(session.role || '').toLowerCase()) ||
+        rol === 'ADMINISTRADOR EMPRESA' ||
+        rolRls === 'ADMIN_PYME' ||
+        rolRls === 'COORDINATOR' ||
+        rol === 'TRABAJADOR' ||
+        rolRls === 'TRABAJADOR'
+      ) {
         return session.tenant_id || session.empresaId || session.companyId || session.company?.id || session.active_tenant?.id || null;
       }
       return null;
