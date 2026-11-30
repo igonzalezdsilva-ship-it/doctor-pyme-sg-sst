@@ -5,6 +5,7 @@
 // =============================================================================
 import { store } from '../store.js';
 import { auth } from '../auth.js';
+import { validateFileClient, optimizeImageClient, showOptimizationFeedback, formatBytes } from '../services/fileOptimizer.js';
 
 const ESTADOS = [
   { code: 'SANO', label: 'Sano', shortLabel: 'Sano', tone: 'ok' },
@@ -139,43 +140,15 @@ function downloadWithAuth(url, filename) {
     .catch((err) => notify(err.message, 'error'));
 }
 
-// Compresión ligera en navegador para fotos de cámara móvil (máx 1400px, JPEG 0.82)
-function compressImageFile(file, maxDim = 1400, quality = 0.82) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
-    reader.onload = () => {
-      const dataUrl = reader.result;
-      if (!String(file.type || '').startsWith('image/')) {
-        return resolve({ base64: dataUrl, name: file.name || 'evidencia.jpg' });
-      }
-      const img = new Image();
-      img.onerror = () => resolve({ base64: dataUrl, name: file.name || 'evidencia.jpg' });
-      img.onload = () => {
-        try {
-          let w = img.naturalWidth || img.width;
-          let h = img.naturalHeight || img.height;
-          if (w > maxDim || h > maxDim) {
-            const ratio = Math.min(maxDim / w, maxDim / h);
-            w = Math.max(1, Math.round(w * ratio));
-            h = Math.max(1, Math.round(h * ratio));
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
-          const out = canvas.toDataURL('image/jpeg', quality);
-          const cleanBase = String(file.name || 'foto').replace(/\.[^.]+$/, '');
-          resolve({ base64: out, name: `${cleanBase}.jpg` });
-        } catch {
-          resolve({ base64: dataUrl, name: file.name || 'evidencia.jpg' });
-        }
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+// Compresión máxima en navegador para los 400 árboles nativos (máx 1600px, WebP 0.76 sin EXIF/GPS)
+async function compressImageFile(file, maxDim = 1600, quality = 0.76) {
+  await validateFileClient(file);
+  const opt = await optimizeImageClient(file, 'photo', { maxDim, quality });
+  showOptimizationFeedback({
+    ok: true,
+    feedback_text: `Foto CAR optimizada: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
   });
+  return { base64: opt.dataUrl, name: opt.fileName };
 }
 
 function getEstadoMeta(code) {

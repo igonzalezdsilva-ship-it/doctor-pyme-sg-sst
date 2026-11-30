@@ -3,7 +3,7 @@
 // Conforme a la Ley 527 de 1999 y Decreto 1072 de 2015 de Colombia
 // =============================================================================
 import { store } from '../store.js';
-import { comprimirFirma } from '../services/compressionService.js';
+import { uploadOptimizedFile, optimizeSignatureCanvas } from '../services/fileOptimizer.js';
 
 let canvasInstance = null;
 let ctxInstance = null;
@@ -148,19 +148,34 @@ export function abrirModalFirma({
     `;
 
     try {
-      // 1. Obtener imagen cruda y comprimir con Canvas/WebP
-      const rawDataUrl = canvas.toDataURL('image/png');
-      const firmaWebP = await comprimirFirma(rawDataUrl);
+      // 1. Optimizar y subir firma recortada en WebP transparente al almacenamiento central (sin Base64 en BD)
+      const companyId = (store && typeof store.getEmpresaActivaId === 'function') ? store.getEmpresaActivaId() : 'emp-1790438946268';
+      let firmaUrl = '';
+      try {
+        const uploaded = await uploadOptimizedFile(canvas, {
+          companyId,
+          category: 'signature',
+          moduleName: 'signatures',
+          filename: `firma_${trabajadorId || 'doc'}.webp`,
+          showFeedback: true
+        });
+        firmaUrl = uploaded.url;
+      } catch {
+        const sigOpt = await optimizeSignatureCanvas(canvas, 800);
+        firmaUrl = sigOpt ? sigOpt.dataUrl : canvas.toDataURL('image/png');
+      }
 
       // 2. Enviar a endpoint de firmas seguras en servidor
       const payload = {
+        companyId,
         documentoId,
         documentoTitulo,
         trabajadorId,
         trabajadorNombre,
         trabajadorCedula,
         trabajadorCargo,
-        firmaBase64: firmaWebP,
+        firmaDataUrl: firmaUrl,
+        firmaBase64: firmaUrl,
         tipoFirma: 'DIGITAL_TRAZO',
         metadata: {
           userAgent: navigator.userAgent,
@@ -205,7 +220,8 @@ export function abrirModalFirma({
           timestamp,
           clientIp: '127.0.0.1 (Local)',
           hashSha256: `sha256-${hashSimple}`,
-          firmaBase64: firmaWebP,
+          firmaDataUrl: firmaUrl,
+          firmaBase64: firmaUrl,
           tipoFirma: 'DIGITAL_TRAZO'
         };
       }

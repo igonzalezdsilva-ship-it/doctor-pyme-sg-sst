@@ -6,6 +6,7 @@
 // =============================================================================
 import { store } from '../store.js';
 import { auth } from '../auth.js';
+import { uploadOptimizedFile, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
 const POLICY_VERSION_ACTUAL = 'v1.0-2026';
 
@@ -1124,45 +1125,31 @@ window.abrirModalCrearHerramienta = function(toolIdToEdit = null) {
   const inputPhotoUrl = document.getElementById('tool-photo-url-input');
   const btnQuitarPhoto = document.getElementById('btn-quitar-tool-photo');
 
-  // Lectura y optimización de imagen con Canvas
-  fileInputPhoto.onchange = (e) => {
+  // Optimización automática WebP y subida deduplicada a /api/files (cero Base64 en database.json)
+  fileInputPhoto.onchange = async (e) => {
     const file = e.target.files && e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const img = new Image();
-        img.onload = () => {
-          const maxDim = 800;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-
-          fotoDataUrlSeleccionada = canvas.toDataURL('image/jpeg', 0.85);
-          previewPhotoImg.src = fotoDataUrlSeleccionada;
-          previewPhotoContainer.classList.remove('hidden');
-          badgePhoto.innerText = '✓ Foto Cargada';
-          badgePhoto.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800';
-          textoDropPhoto.innerText = 'Cambiar fotografía seleccionada';
-          if (inputPhotoUrl) inputPhotoUrl.value = '';
-        };
-        img.src = ev.target.result;
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    badgePhoto.innerText = 'Optimizando…';
+    try {
+      const empId = store.getEmpresaActivaId() || 'emp-1790438946268';
+      const uploaded = await uploadOptimizedFile(file, {
+        companyId: empId,
+        category: 'photo',
+        moduleName: 'tools_inventory',
+        replaceFileId: fotoDataUrlSeleccionada || '',
+        showFeedback: true
+      });
+      fotoDataUrlSeleccionada = uploaded.url;
+      previewPhotoImg.src = uploaded.url;
+      previewPhotoContainer.classList.remove('hidden');
+      badgePhoto.innerText = uploaded.deduplicated ? '✓ Deduplicada' : `✓ Optimizada (-${Math.round(uploaded.savings_pct_total || 0)}%)`;
+      badgePhoto.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800';
+      textoDropPhoto.innerText = 'Cambiar fotografía seleccionada';
+      if (inputPhotoUrl) inputPhotoUrl.value = '';
+    } catch (err) {
+      badgePhoto.innerText = 'Error';
+      badgePhoto.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-rose-100 text-rose-800';
+      showOptimizationFeedback({ ok: false, error: err.message });
     }
   };
 

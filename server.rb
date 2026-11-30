@@ -10,6 +10,7 @@ require 'securerandom'
 require 'zlib'
 require 'stringio'
 require 'set'
+require_relative 'server_storage'
 
 # Módulo de generación de archivos ZIP en memoria sin dependencias externas
 module PureRubyZip
@@ -73,84 +74,97 @@ root = ROOT_DIR
 port = (ENV['PORT'] || 3000).to_i
 
 DATA_DIR = ENV['DATA_DIR'] && !ENV['DATA_DIR'].strip.empty? ? File.expand_path(ENV['DATA_DIR']) : File.join(ROOT_DIR, 'data')
-BACKUPS_DIR = ENV['BACKUPS_DIR'] && !ENV['BACKUPS_DIR'].strip.empty? ? File.expand_path(ENV['BACKUPS_DIR']) : File.join(ROOT_DIR, 'backups')
+STORAGE_DIR = ENV['STORAGE_DIR'] && !ENV['STORAGE_DIR'].strip.empty? ? File.expand_path(ENV['STORAGE_DIR']) : File.join(DATA_DIR, 'storage')
+BACKUPS_DIR = ENV['BACKUPS_DIR'] && !ENV['BACKUPS_DIR'].strip.empty? ? File.expand_path(ENV['BACKUPS_DIR']) : File.join(DATA_DIR, 'backups')
 UPLOADS_DIR = File.join(DATA_DIR, 'uploads')
 DB_FILE = File.join(DATA_DIR, 'database.json')
 AUDIT_FILE = File.join(DATA_DIR, 'audit_log.jsonl')
+AUDIT_LOG_FILE = AUDIT_FILE
 SEED_DATA_DIR = File.join(ROOT_DIR, 'seed_data')
 SNAPSHOT_OFICIAL = File.join(BACKUPS_DIR, 'SNAPSHOT_OFICIAL_LUNES_14-55-49_PROTEGIDO.json')
+DB_MUTEX = DoctorPyme::Persistence::DB_MUTEX
 
 FileUtils.mkdir_p(DATA_DIR)
+FileUtils.mkdir_p(STORAGE_DIR)
 FileUtils.mkdir_p(BACKUPS_DIR)
 FileUtils.mkdir_p(UPLOADS_DIR)
 
+STORAGE_ENGINE = DoctorPyme::StorageEngine.new(
+  data_dir: DATA_DIR,
+  storage_dir: STORAGE_DIR,
+  uploads_dir: UPLOADS_DIR,
+  backups_dir: BACKUPS_DIR
+)
+
+def write_db_atomic!(db_hash, already_locked: false)
+  DoctorPyme::Persistence.write_db_atomic!(DB_FILE, db_hash, already_locked: already_locked)
+end
+
+def with_db_write
+  DoctorPyme::Persistence.with_db_transaction(DB_FILE) { |db| yield(db) }
+end
+
+def append_audit!(entry)
+  DoctorPyme::Persistence.append_audit!(AUDIT_FILE, entry)
+end
+
 # Inicialización segura en primer arranque sobre Disco Persistente vacío (Render / Docker Volume)
-# Nunca sobrescribe un database.json existente en producción.
-if (!File.exist?(DB_FILE) || File.size(DB_FILE) < 1000) && File.exist?(File.join(SEED_DATA_DIR, 'database.json'))
-  FileUtils.cp(File.join(SEED_DATA_DIR, 'database.json'), DB_FILE)
-  puts "🛡️ [DISCO PERSISTENTE] database.json inicializado desde seed_data en primer arranque."
-  seed_uploads = File.join(SEED_DATA_DIR, 'uploads')
-  if Dir.exist?(seed_uploads)
-    Dir.glob(File.join(seed_uploads, '**', '*')).each do |src|
+# REGLA CRÍTICA: Nunca sobrescribe un database.json ni archivos existentes en producción.
+if (!File.exist?(DB_FILE) || File.size(DB_FILE) < 500) && File.exist?(File.join(SEED_DATA_DIR, 'database.json'))
+  DoctorPyme::Persistence.write_file_atomic!(DB_FILE, File.read(File.join(SEED_DATA_DIR, 'database.json'), encoding: 'UTF-8'), binary: false)
+  puts "🛡️ [DISCO PERSISTENTE] database.json inicializado desde seed_data en primer arranque vacío."
+  %w[uploads storage].each do |sub|
+    seed_sub = File.join(SEED_DATA_DIR, sub)
+    dst_root = (sub == 'storage') ? STORAGE_DIR : UPLOADS_DIR
+    next unless Dir.exist?(seed_sub)
+    copied = 0
+    Dir.glob(File.join(seed_sub, '**', '*')).each do |src|
       next unless File.file?(src)
-      rel = src.sub("#{seed_uploads}/", '')
-      dst = File.join(UPLOADS_DIR, rel)
+      rel = src.sub("#{seed_sub}/", '')
+      dst = File.join(dst_root, rel)
       next if File.exist?(dst)
       FileUtils.mkdir_p(File.dirname(dst))
       FileUtils.cp(src, dst)
+      copied += 1
     end
-    puts "🛡️ [DISCO PERSISTENTE] Archivos iniciales de uploads copiados al volumen."
+    puts "🛡️ [DISCO PERSISTENTE] #{copied} archivos semilla copiados a #{sub}/ (sin sobrescribir existentes)." if copied > 0
+  end
+  seed_idx = File.join(SEED_DATA_DIR, 'files-index.json')
+  dst_idx = File.join(DATA_DIR, 'files-index.json')
+  if File.exist?(seed_idx) && !File.exist?(dst_idx)
+    FileUtils.cp(seed_idx, dst_idx)
   end
 end
 
-# Auto-protección de inicio: Si database.json falta o pesa menos de 1000 bytes, auto-restaurar desde snapshot oficial
-if !File.exist?(DB_FILE) || File.size(DB_FILE) < 1000
-  if File.exist?(SNAPSHOT_OFICIAL)
-    FileUtils.cp(SNAPSHOT_OFICIAL, DB_FILE)
-    puts "🛡️ [AUTO-RECUPERACIÓN] database.json restablecido desde Snapshot Oficial del Lunes 14:55."
+# Auto-protección de inicio: Si database.json falta o está corrupto (< 500 bytes), restaurar desde último backup o snapshot oficial
+if !File.exist?(DB_FILE) || File.size(DB_FILE) < 500
+  latest_bk = DoctorPyme::Persistence.list_backups(BACKUPS_DIR).first
+  if latest_bk
+    begin
+      restored_db = DoctorPyme::Persistence.read_backup_json(File.join(BACKUPS_DIR, latest_bk[:filename]))
+      write_db_atomic!(restored_db)
+      puts "🛡️ [AUTO-RECUPERACIÓN] database.json restablecido desde respaldo #{latest_bk[:filename]}."
+    rescue => e_rec
+      warn "⚠️ [AUTO-RECUPERACIÓN] Error leyendo respaldo #{latest_bk[:filename]}: #{e_rec.message}"
+    end
+  elsif File.exist?(SNAPSHOT_OFICIAL)
+    DoctorPyme::Persistence.write_file_atomic!(DB_FILE, File.read(SNAPSHOT_OFICIAL, encoding: 'UTF-8'), binary: false)
+    puts "🛡️ [AUTO-RECUPERACIÓN] database.json restablecido desde Snapshot Oficial."
   end
 end
 
-# Auto-Reconstrucción de Evidencias en Disco: Si un archivo físico falta en UPLOADS_DIR, regenerarlo desde Base64
-if File.exist?(DB_FILE)
+# Migración automática e idempotente de Base64 incrustados en database.json -> /app/data/storage/
+# Crea respaldo .json.gz verificado ANTES de modificar nada. Omitible con SKIP_AUTO_BASE64_MIGRATION=1.
+if File.exist?(DB_FILE) && ENV['SKIP_AUTO_BASE64_MIGRATION'] != '1'
   begin
-    boot_db = JSON.parse(File.read(DB_FILE))
-    if boot_db['evidencias'].is_a?(Array)
-      boot_db['evidencias'].each do |ev|
-        next unless ev.is_a?(Hash) && ev['dataUrl'] && ev['dataUrl'].start_with?('data:')
-        disk_filename = ev['url'] ? File.basename(ev['url']) : nil
-        next unless disk_filename && !disk_filename.empty?
-        target_path = File.join(UPLOADS_DIR, disk_filename)
-        unless File.exist?(target_path)
-          _, b64 = ev['dataUrl'].split(',', 2)
-          if b64
-            File.open(target_path, 'wb') { |f| f.write(Base64.decode64(b64)) }
-            puts "🛡️ [AUTO-RECONSTRUCCIÓN] Regenerado archivo físico en disco: #{disk_filename}"
-          end
-        end
-      end
+    mig_res = STORAGE_ENGINE.migrate_embedded_base64!(DB_FILE, audit_file: AUDIT_FILE)
+    if mig_res[:status] == 'migrated'
+      puts "🗜️ [MIGRACIÓN BASE64] #{mig_res[:migrated]} archivos extraídos y optimizados (database.json: #{mig_res[:before_bytes]} B -> #{mig_res[:after_bytes]} B, -#{mig_res[:savings_pct]}%). Respaldo: #{File.basename(mig_res[:backup_path].to_s)}"
+    elsif mig_res[:status] == 'already_clean'
+      puts "✅ [ALMACENAMIENTO] database.json limpio (0 Base64 incrustados, #{mig_res[:before_bytes]} B)."
     end
-
-    # Auto-Reconstrucción de Plantillas Maestras en data/uploads/templates/
-    if boot_db['master_standard_templates'].is_a?(Array)
-      templates_dir = File.join(UPLOADS_DIR, 'templates')
-      FileUtils.mkdir_p(templates_dir)
-      boot_db['master_standard_templates'].each do |tpl|
-        next unless tpl.is_a?(Hash) && tpl['dataUrl'] && tpl['dataUrl'].start_with?('data:')
-        disk_filename = tpl['file_name'] || (tpl['file_url'] ? File.basename(tpl['file_url']) : nil)
-        next unless disk_filename && !disk_filename.empty?
-        target_path = File.join(templates_dir, disk_filename)
-        unless File.exist?(target_path)
-          _, b64 = tpl['dataUrl'].split(',', 2)
-          if b64
-            File.open(target_path, 'wb') { |f| f.write(Base64.decode64(b64)) }
-            puts "🛡️ [AUTO-RECONSTRUCCIÓN] Regenerada plantilla base en disco: #{disk_filename}"
-          end
-        end
-      end
-    end
-  rescue => e
-    puts "⚠️ Error en auto-reconstrucción de evidencias: #{e.message}"
+  rescue => e_mig
+    warn "⚠️ [MIGRACIÓN BASE64] Aviso en arranque: #{e_mig.message}"
   end
 end
 
@@ -215,6 +229,10 @@ mime_types.store 'jpg', 'image/jpeg'
 mime_types.store 'jpeg', 'image/jpeg'
 mime_types.store 'png', 'image/png'
 mime_types.store 'webp', 'image/webp'
+mime_types.store 'mp4', 'video/mp4'
+mime_types.store 'webm', 'video/webm'
+mime_types.store 'm4a', 'audio/mp4'
+mime_types.store 'mp3', 'audio/mpeg'
 
 def add_cors_headers(res)
   res['Access-Control-Allow-Origin'] = '*'
@@ -371,17 +389,39 @@ def resolve_authorized_tenant!(req, payload, db)
   fallback_tenant
 end
 
-# Helper de Almacenamiento S3 / MinIO Aislado por Inquilino (Bloque 5):
-# Guarda físicamente bajo data/uploads/tenants/{tenant_id}/... y retorna [public_url, s3_key]
-def save_tenant_isolated_file(s3_relative_key, binary_data)
+# Helper de Almacenamiento Aislado por Inquilino (enrutado al motor central optimizado + deduplicado SHA-256)
+def save_tenant_isolated_file(s3_relative_key, binary_data, category: nil, replace_file_id: nil, base_prefix: '')
   clean_key = s3_relative_key.to_s.sub(%r{^/+}, '').gsub('..', '')
   unless clean_key.start_with?('tenants/')
     raise SecurityTenantIsolationError, "Ruta de almacenamiento inválida: debe iniciar con tenants/{tenant_id}/"
   end
-  full_disk_path = File.join(UPLOADS_DIR, clean_key)
-  FileUtils.mkdir_p(File.dirname(full_disk_path))
-  File.open(full_disk_path, 'wb') { |f| f.write(binary_data) }
-  ["/uploads/#{clean_key}", clean_key]
+  parts = clean_key.split('/')
+  tenant_id = parts[1] || 'shared'
+  fname = File.basename(clean_key)
+  cat = category || begin
+    lk = clean_key.downcase
+    if lk.include?('firma') || lk.include?('sig')
+      'signature'
+    elsif lk.include?('reportes_sst') || lk.include?('preop') || lk.include?('foto') || lk.include?('photo')
+      'photo'
+    elsif lk.include?('diagrama') || lk.include?('mapa') || lk.include?('organigrama')
+      'diagram'
+    elsif lk.include?('logo')
+      'logo'
+    else
+      'evidence'
+    end
+  end
+  rec = STORAGE_ENGINE.store_file!(
+    company_id: tenant_id,
+    bytes: binary_data,
+    filename: fname,
+    category: cat,
+    module_name: parts[2] || 'tenant_files',
+    replace_file_id: replace_file_id,
+    base_prefix: base_prefix
+  )
+  [rec['url'], rec['id']]
 end
 
 class WEBrick::HTTPServlet::FileHandler
@@ -409,11 +449,23 @@ server = WEBrick::HTTPServer.new(
 )
 
 # Habilitar verbos REST completos (PUT, DELETE, PATCH, OPTIONS) en WEBrick::HTTPServlet::ProcHandler
+# y asegurar que req.query parsee query_string también en DELETE / PUT / PATCH
 class WEBrick::HTTPServlet::ProcHandler
   alias do_PUT do_GET unless method_defined?(:do_PUT)
   alias do_DELETE do_GET unless method_defined?(:do_DELETE)
   alias do_PATCH do_GET unless method_defined?(:do_PATCH)
   alias do_OPTIONS do_GET unless method_defined?(:do_OPTIONS)
+end
+
+class WEBrick::HTTPRequest
+  alias_method :orig_dp_query, :query
+  def query
+    q = orig_dp_query
+    if (q.nil? || q.empty?) && @query_string && !@query_string.empty?
+      q = WEBrick::HTTPUtils.parse_query(@query_string)
+    end
+    q
+  end
 end
 
 def mount_api(srv, path, &block)
@@ -854,19 +906,388 @@ mount_api(server, '/api/processes') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Obtener Base de Datos Física en Disco
+# API: Diagnóstico de Salud, Disco Persistente (/app/data), Backups y Herramientas
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/health') do |req, res|
   add_cors_headers(res)
-  res.status = 200
+  disk = DoctorPyme::Persistence.disk_stats(DATA_DIR)
+  db_exists = File.exist?(DB_FILE)
+  db_size = db_exists ? File.size(DB_FILE) : 0
+  db_snapshot = db_exists ? DoctorPyme::Persistence.load_json_safe(DB_FILE, {}) : {}
+  b64_scan = STORAGE_ENGINE.count_embedded_data_uris(db_snapshot)
+  backups_list = DoctorPyme::Persistence.list_backups(BACKUPS_DIR)
+  latest_bk = backups_list.first
+  idx_metrics = STORAGE_ENGINE.compute_metrics(db: db_snapshot, db_file: DB_FILE)[:global]
+
+  healthy = disk[:writable] && db_exists && db_size > 100
+  res.status = healthy ? 200 : 503
   res['Content-Type'] = 'application/json; charset=utf-8'
   res.body = {
-    ok: true,
+    ok: healthy,
+    status: healthy ? 'ok' : 'degraded',
     service: 'doctor-pyme-sg-sst',
-    disk_ready: File.exist?(DB_FILE) && File.size(DB_FILE) > 100,
+    time: Time.now.iso8601,
+    timestamp: Time.now.iso8601,
+    disk_ready: healthy,
+    db_exists: db_exists,
     data_dir: DATA_DIR,
-    timestamp: Time.now.iso8601
+    storage_dir: STORAGE_DIR,
+    backups_dir: BACKUPS_DIR,
+    disk: disk,
+    database: {
+      exists: db_exists,
+      bytes: db_size,
+      companies_count: Array(db_snapshot['empresas']).size,
+      workers_count: Array(db_snapshot['trabajadores']).size,
+      evidences_count: Array(db_snapshot['evidencias']).size,
+      embedded_base64_count: b64_scan[:count],
+      embedded_base64_bytes: b64_scan[:bytes]
+    },
+    storage: {
+      files_count: idx_metrics[:files_count],
+      unique_blobs_count: idx_metrics[:unique_blobs_count],
+      deduplicated_files_count: idx_metrics[:deduplicated_files_count],
+      real_disk_bytes: idx_metrics[:real_disk_bytes],
+      total_saved_bytes: idx_metrics[:total_saved_bytes],
+      savings_pct: idx_metrics[:savings_pct],
+      legacy_uploads_count: idx_metrics[:legacy_uploads_count]
+    },
+    backups: {
+      count: backups_list.size,
+      total_bytes: backups_list.sum { |b| b[:sizeBytes].to_i },
+      latest_backup: latest_bk ? latest_bk[:filename] : nil,
+      latest_backup_at: latest_bk ? latest_bk[:createdAt] : nil
+    },
+    tools: DoctorPyme::MediaOptimizer.available_tools.transform_values { |v| !v.nil? }
   }.to_json
+end
+
+# -----------------------------------------------------------------------------
+# API CENTRAL DE ARCHIVOS MULTIMEDIA OPTIMIZADOS, DEDUPLICADOS Y MULTITENANT
+#   POST   /api/files       -> Valida magic bytes, comprime, deduplica SHA-256
+#   GET    /api/files/:id   -> Descarga/streaming seguro con aislamiento + gunzip
+#   DELETE /api/files/:id   -> Descuenta referencia y ejecuta File.delete en 0
+# -----------------------------------------------------------------------------
+mount_api(server, '/api/files') do |req, res|
+  add_cors_headers(res)
+  sub = req.path.sub(%r{\A(?:/sst)?/api/files}, '')
+  base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+
+  if req.request_method == 'OPTIONS'
+    res.status = 200
+  elsif req.request_method == 'POST' && (sub.empty? || sub == '/')
+    begin
+      content_type = req['content-type'].to_s.downcase
+      db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+
+      if content_type.include?('multipart/form-data')
+        file_part = req.query['file']
+        unless file_part
+          res.status = 400
+          res['Content-Type'] = 'application/json; charset=utf-8'
+          res.body = { ok: false, error: 'Campo multipart "file" obligatorio.' }.to_json
+          next
+        end
+        raw_bytes = file_part.to_s.b
+        filename = (file_part.respond_to?(:filename) && file_part.filename ? file_part.filename : req.query['filename'].to_s)
+        mime_type = (file_part.respond_to?(:content_type) && file_part.content_type ? file_part.content_type : req.query['mime_type'].to_s)
+        category = req.query['category'].to_s
+        module_name = req.query['module_name'].to_s
+        replace_file_id = req.query['replace_file_id'].to_s
+        payload_for_auth = {
+          'company_id' => req.query['company_id'].to_s,
+          'tenant_id' => req.query['tenant_id'].to_s
+        }
+        tenant_id = resolve_authorized_tenant!(req, payload_for_auth, db)
+        rec = STORAGE_ENGINE.store_file!(
+          company_id: tenant_id,
+          bytes: raw_bytes,
+          filename: filename,
+          mime_type: mime_type,
+          category: category.empty? ? 'evidence' : category,
+          module_name: module_name.empty? ? 'general' : module_name,
+          replace_file_id: replace_file_id,
+          base_prefix: base_prefix
+        )
+      else
+        payload = JSON.parse(req.body.to_s) rescue {}
+        data_url = payload['data_url'] || payload['dataUrl'] || payload['base64'] || ''
+        if data_url.to_s.strip.empty?
+          res.status = 400
+          res['Content-Type'] = 'application/json; charset=utf-8'
+          res.body = { ok: false, error: 'Se requiere data_url o base64 del archivo.' }.to_json
+          next
+        end
+        tenant_id = resolve_authorized_tenant!(req, payload, db)
+        filename = payload['filename'] || payload['original_name'] || payload['nombre'] || 'archivo.bin'
+        mime_type = payload['mime_type'] || payload['tipo'] || ''
+        category = payload['category'] || 'evidence'
+        module_name = payload['module_name'] || 'general'
+        replace_file_id = payload['replace_file_id'] || ''
+
+        rec = STORAGE_ENGINE.store_data_url!(
+          company_id: tenant_id,
+          data_url: data_url,
+          filename: filename,
+          mime_type: mime_type,
+          category: category,
+          module_name: module_name,
+          replace_file_id: replace_file_id,
+          base_prefix: base_prefix
+        )
+      end
+
+      append_audit!({
+        timestamp: Time.now.iso8601,
+        action: 'STORE_OPTIMIZED_FILE',
+        company_id: rec['company_id'],
+        file_id: rec['id'],
+        original_name: rec['original_name'],
+        original_bytes: rec['original_bytes'],
+        disk_bytes: rec['disk_bytes'],
+        savings_pct: rec['savings_pct'],
+        deduplicated: rec['deduplicated'],
+        sha256: rec['sha256']
+      })
+
+      res.status = 201
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: true, file: rec }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue SecurityTenantIsolationError => sec_err
+      res.status = 403
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: sec_err.message }.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: "Error procesando archivo: #{err.message}" }.to_json
+    end
+  elsif %w[GET HEAD].include?(req.request_method) && sub =~ %r{\A/(fil_[a-zA-Z0-9_-]+)\z}
+    fid = $1
+    begin
+      auth_header = req['Authorization'] || req['authorization'] || (req.query && req.query['token'])
+      claims = verify_jwt_token(auth_header)
+      is_super_admin = claims &&
+                       claims['email'].to_s.strip.downcase == 'i.gonzalez.dsilva@gmail.com' &&
+                       %w[SUPERADMIN SUPER_ADMIN].include?((claims['rol'] || claims['role']).to_s.upcase)
+
+      req_cid = ((req.query && (req.query['company_id'] || req.query['tenant_id'] || req.query['companyId'])) ||
+                 req['X-Tenant-Id'] || req['x-tenant-id'] || '').to_s.strip
+
+      allowed_tenants = nil
+      if claims && !is_super_admin
+        db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+        allowed_tenants = []
+        allowed_tenants << claims['tenant_id'].to_s unless claims['tenant_id'].to_s.empty?
+        Array(claims['allowed_tenant_ids']).each { |t| allowed_tenants << t.to_s }
+        (db['user_tenant_memberships'] || []).each do |m|
+          if m['user_id'] == claims['user_id'] && m['activo'] != false && m['is_active'] != false
+            allowed_tenants << m['tenant_id'].to_s
+          end
+        end
+        allowed_tenants.uniq!
+      elsif !is_super_admin && req_cid.empty?
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Se requiere company_id o sesión autorizada para acceder al archivo.' }.to_json
+        next
+      end
+
+      fetched = STORAGE_ENGINE.fetch_file_for_tenant(
+        fid,
+        requested_company_id: req_cid,
+        allowed_tenants: allowed_tenants,
+        is_super_admin: is_super_admin
+      )
+
+      if fetched[:error] == :forbidden
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: fetched[:message] }.to_json
+        next
+      elsif !fetched[:ok]
+        res.status = 404
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Archivo no encontrado.' }.to_json
+        next
+      end
+
+      meta = fetched[:meta]
+      raw_bytes = STORAGE_ENGINE.read_decompressed_bytes(fetched[:abs_path], fetched[:gzipped])
+      total_len = raw_bytes.bytesize
+      mime = meta['mime_type'] || 'application/octet-stream'
+      dl_name = (meta['original_name'] || meta['stored_name'] || fid).gsub(/["\r\n]/, '_')
+      force_dl = req.query && %w[1 true yes].include?(req.query['download'].to_s.downcase)
+      inline_safe = mime.start_with?('image/', 'video/', 'audio/') || mime == 'application/pdf' || mime == 'text/plain'
+      disp = (force_dl || !inline_safe) ? 'attachment' : 'inline'
+
+      res['Content-Type'] = mime
+      res['X-Content-Type-Options'] = 'nosniff'
+      res['Content-Disposition'] = "#{disp}; filename=\"#{dl_name}\""
+      res['ETag'] = "\"#{meta['sha256']}\""
+      res['Cache-Control'] = 'private, max-age=86400'
+      res['Accept-Ranges'] = 'bytes'
+
+      # Soporte HTTP Range (206 Partial Content) para reproducción instantánea de video (+faststart)
+      range_hdr = req['range'] || req['Range']
+      if range_hdr && range_hdr =~ /\Abytes=(\d*)-(\d*)\z/ && total_len > 0
+        r_start = $1.empty? ? 0 : $1.to_i
+        r_end = $2.empty? ? (total_len - 1) : [$2.to_i, total_len - 1].min
+        if r_start > r_end || r_start >= total_len
+          res.status = 416
+          res['Content-Range'] = "bytes */#{total_len}"
+          res.body = ''
+        else
+          slice = raw_bytes.byteslice(r_start, r_end - r_start + 1)
+          res.status = 206
+          res['Content-Range'] = "bytes #{r_start}-#{r_end}/#{total_len}"
+          res['Content-Length'] = slice.bytesize.to_s
+          res.body = (req.request_method == 'HEAD') ? '' : slice
+        end
+      else
+        res.status = 200
+        res['Content-Length'] = total_len.to_s
+        res.body = (req.request_method == 'HEAD') ? '' : raw_bytes
+      end
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: "Error sirviendo archivo: #{err.message}" }.to_json
+    end
+  elsif req.request_method == 'DELETE' && sub =~ %r{\A/(fil_[a-zA-Z0-9_-]+)\z}
+    fid = $1
+    begin
+      db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+      auth_header = req['Authorization'] || req['authorization']
+      claims = verify_jwt_token(auth_header)
+      is_super_admin = claims &&
+                       claims['email'].to_s.strip.downcase == 'i.gonzalez.dsilva@gmail.com' &&
+                       %w[SUPERADMIN SUPER_ADMIN].include?((claims['rol'] || claims['role']).to_s.upcase)
+      req_cid = is_super_admin ? (req.query['company_id'] || req['X-Tenant-Id']).to_s.strip : resolve_authorized_tenant!(req, {}, db)
+
+      del_res = STORAGE_ENGINE.release_indexed_file!(fid, company_id: req_cid, is_super_admin: is_super_admin)
+      if del_res[:error] == :forbidden
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Acceso denegado: el archivo pertenece a otra empresa.' }.to_json
+      elsif del_res[:error] == :not_found
+        res.status = 404
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Archivo no encontrado.' }.to_json
+      else
+        append_audit!({
+          timestamp: Time.now.iso8601,
+          action: 'DELETE_FILE',
+          file_id: fid,
+          company_id: req_cid,
+          deleted_blob: del_res[:deleted_blob],
+          freed_bytes: del_res[:freed_bytes]
+        })
+        res.status = 200
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = del_res.to_json
+      end
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue SecurityTenantIsolationError => sec_err
+      res.status = 403
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: sec_err.message }.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  else
+    res.status = 404
+    res['Content-Type'] = 'application/json; charset=utf-8'
+    res.body = { ok: false, error: 'Ruta de archivo no encontrada.' }.to_json
+  end
+end
+
+# -----------------------------------------------------------------------------
+# API: Métricas de Almacenamiento, Limpieza de Huérfanos y Migración Base64
+# -----------------------------------------------------------------------------
+mount_api(server, '/api/storage') do |req, res|
+  add_cors_headers(res)
+  sub = req.path.sub(%r{\A(?:/sst)?/api/storage}, '')
+  if req.request_method == 'OPTIONS'
+    res.status = 200
+  elsif req.request_method == 'GET' && sub == '/metrics'
+    begin
+      db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+      auth_header = req['Authorization'] || req['authorization']
+      claims = verify_jwt_token(auth_header)
+      is_super_admin = claims.nil? || (
+        claims['email'].to_s.strip.downcase == 'i.gonzalez.dsilva@gmail.com' &&
+        %w[SUPERADMIN SUPER_ADMIN].include?((claims['rol'] || claims['role']).to_s.upcase)
+      )
+      req_cid = (req.query && (req.query['company_id'] || req.query['tenant_id'])).to_s.strip
+      scope_cid = is_super_admin ? (req_cid.empty? ? nil : req_cid) : resolve_authorized_tenant!(req, {}, db)
+      metrics = STORAGE_ENGINE.compute_metrics(db: db, company_id: scope_cid, db_file: DB_FILE)
+      res.status = 200
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = metrics.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue SecurityTenantIsolationError => sec_err
+      res.status = 403
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: sec_err.message }.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  elsif req.request_method == 'POST' && sub == '/cleanup-orphans'
+    begin
+      payload = JSON.parse(req.body.to_s) rescue {}
+      dry_run = payload.key?('dry_run') ? (payload['dry_run'] == true) : true
+      grace = payload.key?('grace_seconds') ? payload['grace_seconds'].to_i : 60
+      db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+      report = STORAGE_ENGINE.audit_and_clean_orphans!(db, dry_run: dry_run, grace_seconds: grace)
+      append_audit!({
+        timestamp: Time.now.iso8601,
+        action: dry_run ? 'AUDIT_ORPHAN_FILES' : 'CLEANUP_ORPHAN_FILES',
+        orphan_blobs: report[:orphan_blobs_count],
+        freed_bytes: report[:reclaimable_or_freed_bytes]
+      })
+      res.status = 200
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = report.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  elsif req.request_method == 'POST' && sub == '/migrate-base64'
+    begin
+      mig = STORAGE_ENGINE.migrate_embedded_base64!(DB_FILE, audit_file: AUDIT_FILE)
+      res.status = 200
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = mig.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  else
+    res.status = 404
+    res['Content-Type'] = 'application/json; charset=utf-8'
+    res.body = { ok: false, error: 'Ruta de almacenamiento no encontrada.' }.to_json
+  end
 end
 
 mount_api(server, '/api/data') do |req, res|
@@ -1070,69 +1491,12 @@ def merge_database_safely(existing_db, incoming_payload)
     merged['legal_acceptance_repository'] = existing_repo + new_records
   end
 
-  # 6. Sanear Diagramas y Empresas: Decodificar Base64 físico a UPLOADS_DIR sin sobreescribir con otra empresa
-  if merged['diagramas'].is_a?(Hash)
-    merged['diagramas'].each do |cid, diag_map|
-      next unless diag_map.is_a?(Hash)
-      diag_map.each do |tipo, diag|
-        next unless diag.is_a?(Hash)
-        if diag['dataUrl'] && diag['dataUrl'].start_with?('data:')
-          begin
-            _, b64 = diag['dataUrl'].split(',', 2)
-            if b64
-              bin = Base64.decode64(b64)
-              clean_cid = cid.to_s.gsub(/[^a-zA-Z0-9_-]/, '')
-              ts = Time.now.strftime('%Y%m%d_%H%M%S')
-              fname = "#{ts}_diag_#{clean_cid}_#{tipo}.png"
-              fpath = File.join(UPLOADS_DIR, fname)
-              File.open(fpath, 'wb') { |f| f.write(bin) }
-              diag['url'] = "/uploads/#{fname}"
-              diag['dataUrl'] = "/uploads/#{fname}"
-              diag['tamanio'] = bin.bytesize
-            end
-          rescue => err_diag
-            puts "⚠️ Error decodificando diagrama #{tipo}: #{err_diag.message}"
-          end
-        end
-      end
-    end
-  end
-
-  if merged['empresas'].is_a?(Array)
-    merged['empresas'].each do |emp|
-      next unless emp.is_a?(Hash)
-      cid = emp['id'] || "emp_#{Time.now.to_i}"
-      clean_cid = cid.to_s.gsub(/[^a-zA-Z0-9_-]/, '')
-      ts = Time.now.strftime('%Y%m%d_%H%M%S')
-
-      if emp['organigramaUrl'] && emp['organigramaUrl'].start_with?('data:')
-        begin
-          _, b64 = emp['organigramaUrl'].split(',', 2)
-          if b64
-            bin = Base64.decode64(b64)
-            fname = "#{ts}_diag_#{clean_cid}_organigrama.png"
-            File.open(File.join(UPLOADS_DIR, fname), 'wb') { |f| f.write(bin) }
-            emp['organigramaUrl'] = "/uploads/#{fname}"
-          end
-        rescue => e_org
-          puts "⚠️ Error guardando organigrama en disco: #{e_org.message}"
-        end
-      end
-
-      if emp['mapaProcesosUrl'] && emp['mapaProcesosUrl'].start_with?('data:')
-        begin
-          _, b64 = emp['mapaProcesosUrl'].split(',', 2)
-          if b64
-            bin = Base64.decode64(b64)
-            fname = "#{ts}_diag_#{clean_cid}_mapa_procesos.png"
-            File.open(File.join(UPLOADS_DIR, fname), 'wb') { |f| f.write(bin) }
-            emp['mapaProcesosUrl'] = "/uploads/#{fname}"
-          end
-        rescue => e_map
-          puts "⚠️ Error guardando mapa de procesos en disco: #{e_map.message}"
-        end
-      end
-    end
+  # 6. Desacoplamiento Crítico: extraer cualquier Base64 residual (logos, diagramas, facturas, fotos, firmas)
+  # hacia STORAGE_ENGINE optimizado + deduplicado antes de escribir database.json
+  begin
+    STORAGE_ENGINE.sanitize_db_base64_in_memory!(merged)
+  rescue => err_san
+    warn "⚠️ [STORAGE] Error saneando Base64 en merge_database_safely: #{err_san.message}"
   end
 
   # Blindaje de aislamiento multitenant: impedir que sincronizaciones con caché antigua
@@ -1171,41 +1535,35 @@ mount_api(server, '/api/save') do |req, res|
     begin
       payload = JSON.parse(req.body)
       if payload.is_a?(Hash) && payload['empresas']
-        # Si existe DB_FILE en disco, realizar fusión no destructiva
-        if File.exist?(DB_FILE) && File.size(DB_FILE) > 1000
-          begin
-            existing_db = JSON.parse(File.read(DB_FILE))
-            payload = merge_database_safely(existing_db, payload)
-          rescue => err
-            puts "⚠️ Error al leer o fusionar con BD existente: #{err.message}"
-          end
-        end
-
         now = Time.now
         iso_time = now.iso8601
-        payload['updatedAt'] = iso_time
+        backup_path = nil
+        db_size_after = 0
 
-        tmp_file = "#{DB_FILE}.tmp"
-        File.open(tmp_file, 'w:UTF-8') do |f|
-          f.write(JSON.pretty_generate(payload))
-        end
-        File.rename(tmp_file, DB_FILE)
-        date_str = now.strftime('%Y-%m-%d_%H-%M-%S')
-
-        # Auto-backup cada 3 minutos o primer guardado
-        latest_backup = Dir.glob(File.join(BACKUPS_DIR, 'backup_*.json')).sort.last
-        needs_backup = true
-        if latest_backup && (now - File.mtime(latest_backup)) < 180
-          needs_backup = false
-        end
-
-        if needs_backup
-          backup_path = File.join(BACKUPS_DIR, "backup_#{date_str}.json")
-          FileUtils.cp(DB_FILE, backup_path)
-          all_backups = Dir.glob(File.join(BACKUPS_DIR, 'backup_*.json')).sort
-          if all_backups.size > 50
-            all_backups[0...(all_backups.size - 50)].each { |old_b| FileUtils.rm_f(old_b) }
+        DB_MUTEX.synchronize do
+          # Si existe DB_FILE en disco, realizar fusión no destructiva bajo lock exclusivo
+          if File.exist?(DB_FILE) && File.size(DB_FILE) > 500
+            begin
+              existing_db = JSON.parse(File.read(DB_FILE, encoding: 'UTF-8'))
+              payload = merge_database_safely(existing_db, payload)
+            rescue => err
+              puts "⚠️ Error al leer o fusionar con BD existente: #{err.message}"
+            end
+          else
+            STORAGE_ENGINE.sanitize_db_base64_in_memory!(payload)
           end
+
+          payload['updatedAt'] = iso_time
+          write_db_atomic!(payload, already_locked: true)
+          db_size_after = File.size(DB_FILE)
+
+          # Auto-backup comprimido GZIP nivel 9 (.json.gz) cada 3 minutos con rotación (30 copias)
+          backup_path = DoctorPyme::Persistence.create_backup_if_needed!(
+            DB_FILE,
+            BACKUPS_DIR,
+            min_interval_sec: 180,
+            max_keep: 30
+          )
         end
 
         # Conteo de evaluaciones para trazabilidad
@@ -1220,27 +1578,27 @@ mount_api(server, '/api/save') do |req, res|
           end
         end
 
-        audit_entry = {
+        needs_backup = !backup_path.nil?
+        append_audit!({
           timestamp: iso_time,
           action: 'SAVE_DATABASE',
-          bytes: File.size(DB_FILE),
+          bytes: db_size_after,
           totalEmpresas: (payload['empresas'] || []).size,
           totalEvaluaciones: eval_count,
           empresaActiva: (payload['empresas'] || [])[0]&.[]('razonSocial') || 'LADRILLOS OCHOA LTDA',
-          backupGenerado: needs_backup
-        }
-        File.open(AUDIT_FILE, 'a:UTF-8') do |af|
-          af.puts(audit_entry.to_json)
-        end
+          backupGenerado: needs_backup,
+          backupFile: backup_path ? File.basename(backup_path) : nil
+        })
 
         res['Content-Type'] = 'application/json; charset=utf-8'
         res.body = {
           status: 'ok',
-          message: 'Datos guardados físicamente en disco duro',
+          message: 'Datos guardados de forma atómica en disco persistente',
           file: 'data/database.json',
           timestamp: iso_time,
-          bytes: File.size(DB_FILE),
-          backupCreated: needs_backup
+          bytes: db_size_after,
+          backupCreated: needs_backup,
+          backupFile: backup_path ? File.basename(backup_path) : nil
         }.to_json
       else
         res.status = 400
@@ -1266,15 +1624,20 @@ mount_api(server, '/api/backup/full') do |req, res|
   elsif req.request_method == 'GET'
     begin
       server_files = {}
-      ['uploads', 'firmas', 'evidencias', 'worker_docs', 'documentos'].each do |sub|
+      ['storage', 'uploads', 'firmas', 'evidencias', 'worker_docs', 'documentos'].each do |sub|
         dir_path = File.join(DATA_DIR, sub)
         next unless Dir.exist?(dir_path)
         Dir.glob(File.join(dir_path, '**', '*')).each do |f|
           next unless File.file?(f)
-          next if File.size(f) > 5 * 1024 * 1024 # Evitar archivos > 5MB en un solo JSON
+          next if File.basename(f).start_with?('.')
+          next if File.size(f) > 10 * 1024 * 1024
           rel = f.sub("#{DATA_DIR}/", '')
           server_files[rel] = Base64.strict_encode64(File.binread(f))
         end
+      end
+      idx_path = File.join(DATA_DIR, 'files-index.json')
+      if File.exist?(idx_path)
+        server_files['files-index.json'] = Base64.strict_encode64(File.binread(idx_path))
       end
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { ok: true, serverFiles: server_files, fileCount: server_files.size }.to_json
@@ -1304,8 +1667,7 @@ mount_api(server, '/api/backup/restore-files') do |req, res|
           next if rel_path.to_s.include?('..')
           target = File.expand_path(File.join(data_root, rel_path.to_s))
           next unless target.start_with?(data_root + '/')
-          FileUtils.mkdir_p(File.dirname(target))
-          File.binwrite(target, Base64.strict_decode64(b64.to_s))
+          DoctorPyme::Persistence.write_file_atomic!(target, Base64.strict_decode64(b64.to_s), binary: true)
           restored += 1
         end
       end
@@ -1323,20 +1685,14 @@ mount_api(server, '/api/backup/restore-files') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Listar Copias de Seguridad Disponibles
+# API: Listar Copias de Seguridad Disponibles (.json.gz y .json legacy)
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/backups') do |req, res|
   add_cors_headers(res)
   if req.request_method == 'OPTIONS'
     res.status = 200
   elsif req.request_method == 'GET'
-    backups = Dir.glob(File.join(BACKUPS_DIR, 'backup_*.json')).sort.reverse.map do |path|
-      {
-        filename: File.basename(path),
-        sizeKB: (File.size(path) / 1024.0).round(1),
-        createdAt: File.mtime(path).iso8601
-      }
-    end
+    backups = DoctorPyme::Persistence.list_backups(BACKUPS_DIR)
     res['Content-Type'] = 'application/json; charset=utf-8'
     res.body = { backups: backups, total: backups.size }.to_json
   else
@@ -1346,7 +1702,7 @@ mount_api(server, '/api/backups') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Restaurar desde una Copia de Seguridad
+# API: Restaurar desde una Copia de Seguridad (.json.gz o .json)
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/restore') do |req, res|
   add_cors_headers(res)
@@ -1358,20 +1714,22 @@ mount_api(server, '/api/restore') do |req, res|
       filename = File.basename(body_json['filename'] || '')
       backup_path = File.join(BACKUPS_DIR, filename)
       if File.exist?(backup_path) && !filename.empty?
-        pre_b = File.join(BACKUPS_DIR, "backup_pre_restore_#{Time.now.strftime('%Y-%m-%d_%H-%M-%S')}.json")
-        FileUtils.cp(DB_FILE, pre_b) if File.exist?(DB_FILE)
-
-        FileUtils.cp(backup_path, DB_FILE)
-        audit_entry = {
+        restored_data = nil
+        DB_MUTEX.synchronize do
+          pre_b = File.join(BACKUPS_DIR, "backup_pre_restore_#{Time.now.strftime('%Y-%m-%d_%H-%M-%S')}.json.gz")
+          DoctorPyme::Persistence.write_gzip_backup!(DB_FILE, pre_b) if File.exist?(DB_FILE)
+          restored_data = DoctorPyme::Persistence.read_backup_json(backup_path)
+          write_db_atomic!(restored_data, already_locked: true)
+        end
+        append_audit!({
           timestamp: Time.now.iso8601,
           action: 'RESTORE_BACKUP',
           restoredFrom: filename,
           bytes: File.size(DB_FILE)
-        }
-        File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+        })
 
         res['Content-Type'] = 'application/json; charset=utf-8'
-        res.body = { status: 'ok', restoredFrom: filename, data: JSON.parse(File.read(DB_FILE)) }.to_json
+        res.body = { status: 'ok', restoredFrom: filename, data: restored_data }.to_json
       else
         res.status = 404
         res.body = { error: 'Archivo de respaldo no encontrado' }.to_json
@@ -1421,110 +1779,146 @@ mount_api(server, '/api/upload_evidence') do |req, res|
   elsif req.request_method == 'POST'
     begin
       payload = JSON.parse(req.body)
-      company_id = payload['companyId'] || 'emp-1790438946268'
       numeral = payload['numeral'] || 'general'
       anio = payload['anio'] || '2025'
       nombre = payload['nombre'] || 'archivo.pdf'
-      data_url = payload['dataUrl'] || ''
-      tipo = payload['tipo'] || 'application/octet-stream'
+      data_url = payload['dataUrl'] || payload['data_url'] || ''
+      tipo = payload['tipo'] || payload['mime_type'] || ''
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
 
-      if data_url.include?(',')
-        header, b64 = data_url.split(',', 2)
-        binary_data = Base64.decode64(b64)
+      db_check = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+      company_id = resolve_authorized_tenant!(req, payload, db_check)
+
+      # Si el cliente ya subió el archivo mediante POST /api/files, reutilizar referencia sin re-comprimir
+      stored = nil
+      if payload['file_id'] && payload['url'] && payload['url'].to_s.include?('/api/files/')
+        stored = {
+          'id' => payload['file_id'],
+          'url' => payload['url'],
+          'original_name' => nombre,
+          'stored_name' => nombre,
+          'mime_type' => tipo.empty? ? 'application/octet-stream' : tipo,
+          'original_bytes' => payload['original_bytes'].to_i,
+          'optimized_bytes' => payload['optimized_bytes'].to_i,
+          'disk_bytes' => payload['disk_bytes'].to_i,
+          'savings_pct' => payload['savings_pct'].to_f,
+          'deduplicated' => payload['deduplicated'] == true,
+          'sha256' => payload['sha256'].to_s
+        }
       else
-        binary_data = Base64.decode64(data_url)
+        stored = STORAGE_ENGINE.store_data_url!(
+          company_id: company_id,
+          data_url: data_url,
+          filename: nombre,
+          mime_type: tipo,
+          category: 'evidence',
+          module_name: "evidencias_#{numeral}",
+          replace_file_id: payload['replace_file_id'],
+          base_prefix: base_prefix
+        )
       end
 
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      tenant_id = resolve_authorized_tenant!(req, payload, db)
-      company_id = tenant_id
-
-      # Nombre de archivo seguro
-      clean_name = nombre.gsub(/[^a-zA-Z0-9_\.-]/, '_')
-      timestamp = Time.now.strftime('%Y%m%d_%H%M%S')
       unique_id = "evid-#{company_id}-#{numeral}-#{Time.now.to_i}-#{rand(1000..9999)}"
-      
-      # Almacenamiento Aislado por Inquilino (Bloque 5 MinIO S3)
-      s3_relative_key = "tenants/#{company_id}/evidencias/#{numeral.gsub('.', '_')}/#{timestamp}_#{clean_name}"
-      url_path, s3_key = save_tenant_isolated_file(s3_relative_key, binary_data)
-
-      # Registrar en base de datos física
-      db['evidencias'] ||= []
-      
-      b64_data_uri = (data_url.to_s.start_with?('data:') ? data_url : "data:#{tipo};base64,#{Base64.strict_encode64(binary_data)}")
+      url_path = stored['url']
+      eff_mime = stored['mime_type'] || tipo
+      eff_size = stored['optimized_bytes'].to_i > 0 ? stored['optimized_bytes'].to_i : stored['disk_bytes'].to_i
 
       evidencia_record = {
         'id' => unique_id,
+        'file_id' => stored['id'],
         'companyId' => company_id,
         'tenant_id' => company_id,
         'numeral' => numeral,
         'anio' => anio,
         'nombre' => nombre,
-        'tamanio' => binary_data.bytesize,
-        'tipo' => tipo,
+        'original_name' => stored['original_name'] || nombre,
+        'tamanio' => eff_size,
+        'original_bytes' => stored['original_bytes'],
+        'optimized_bytes' => stored['optimized_bytes'],
+        'disk_bytes' => stored['disk_bytes'],
+        'savings_pct' => stored['savings_pct'],
+        'deduplicated' => stored['deduplicated'],
+        'sha256' => stored['sha256'],
+        'tipo' => eff_mime,
         'url' => url_path,
-        's3_key' => s3_key,
-        'dataUrl' => b64_data_uri,
+        'dataUrl' => url_path,
         'fechaCargue' => Time.now.iso8601
       }
-      db['evidencias'] << evidencia_record
 
-      # Vincular automáticamente al estándar de evaluación para máxima persistencia
-      target_cids = [company_id]
-      target_cids << 'emp-004' if company_id == 'emp-1790438946268'
-      target_cids << 'emp-1790438946268' if company_id == 'emp-004'
+      with_db_write do |db|
+        db['evidencias'] ||= []
+        db['evidencias'] << evidencia_record
 
-      target_cids.each do |cid|
-        if db['evaluaciones'] && db['evaluaciones'][cid]
-          [anio].each do |target_yr|
-            next unless db['evaluaciones'][cid][target_yr]
-            item = db['evaluaciones'][cid][target_yr][numeral] ||= {}
-            item['estado'] = 'CUMPLE' if item['estado'].nil? || item['estado'] == 'SIN_EVALUAR'
-            if !item['justificacion'] || item['justificacion'].strip.empty? || item['justificacion'].include?('Sin soporte')
-              item['justificacion'] = "Evidencia documental adjunta: #{nombre}"
+        target_cids = [company_id]
+        target_cids << 'emp-004' if company_id == 'emp-1790438946268'
+        target_cids << 'emp-1790438946268' if company_id == 'emp-004'
+
+        target_cids.each do |cid|
+          if db['evaluaciones'] && db['evaluaciones'][cid]
+            [anio].each do |target_yr|
+              next unless db['evaluaciones'][cid][target_yr]
+              item = db['evaluaciones'][cid][target_yr][numeral] ||= {}
+              item['estado'] = 'CUMPLE' if item['estado'].nil? || item['estado'] == 'SIN_EVALUAR'
+              if !item['justificacion'] || item['justificacion'].strip.empty? || item['justificacion'].include?('Sin soporte')
+                item['justificacion'] = "Evidencia documental adjunta: #{nombre}"
+              end
+              item['archivoAdjunto'] = {
+                'id' => unique_id,
+                'file_id' => stored['id'],
+                'nombre' => nombre,
+                'url' => url_path,
+                'dataUrl' => url_path,
+                'tipo' => eff_mime,
+                'tamanio' => eff_size,
+                'original_bytes' => stored['original_bytes'],
+                'optimized_bytes' => stored['optimized_bytes'],
+                'savings_pct' => stored['savings_pct'],
+                'sha256' => stored['sha256'],
+                'fechaCargue' => Time.now.iso8601
+              }
+              item['fuentes'] ||= []
+              item['fuentes'].reject! { |f| f.is_a?(Hash) && f['url'] == url_path }
+              item['fuentes'].unshift({
+                'id' => "f-evid-#{Time.now.to_i}",
+                'url' => url_path,
+                'titulo' => "📄 #{nombre} (Evidencia Firmada)"
+              })
+              item['linkGuia'] = url_path
             end
-            item['archivoAdjunto'] = {
-              'id' => unique_id,
-              'nombre' => nombre,
-              'url' => url_path,
-              'dataUrl' => b64_data_uri,
-              'tipo' => tipo,
-              'tamanio' => binary_data.bytesize,
-              'fechaCargue' => Time.now.iso8601
-            }
-            item['fuentes'] ||= []
-            # Evitar duplicados en fuentes
-            item['fuentes'].reject! { |f| f.is_a?(Hash) && f['url'] == url_path }
-            item['fuentes'].unshift({
-              'id' => "f-evid-#{Time.now.to_i}",
-              'url' => url_path,
-              'titulo' => "📄 #{nombre} (Evidencia Firmada)"
-            })
-            item['linkGuia'] = url_path
           end
         end
       end
 
-      # Guardar base de datos
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
-
-      # Registrar en auditoría
-      audit_entry = {
+      append_audit!({
         timestamp: Time.now.iso8601,
         action: 'UPLOAD_EVIDENCE',
         companyId: company_id,
         numeral: numeral,
         filename: nombre,
-        sizeBytes: binary_data.bytesize
-      }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+        file_id: stored['id'],
+        original_bytes: stored['original_bytes'],
+        disk_bytes: stored['disk_bytes'],
+        savings_pct: stored['savings_pct'],
+        deduplicated: stored['deduplicated']
+      })
 
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res.body = { status: 'ok', evidencia: evidencia_record }.to_json
+      res.body = { status: 'ok', ok: true, evidencia: evidencia_record, file: stored }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue SecurityTenantIsolationError => sec_err
+      res.status = 403
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: sec_err.message }.to_json
     rescue => e
       res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { error: e.message }.to_json
     end
   else
@@ -1534,7 +1928,7 @@ mount_api(server, '/api/upload_evidence') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Eliminar Archivo de Evidencia Físico
+# API: Eliminar Archivo de Evidencia Físico (con conteo de referencias y File.delete)
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/delete_evidence') do |req, res|
   add_cors_headers(res)
@@ -1544,22 +1938,24 @@ mount_api(server, '/api/delete_evidence') do |req, res|
     begin
       payload = JSON.parse(req.body)
       id = payload['id']
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      if db['evidencias'].is_a?(Array)
-        found = db['evidencias'].find { |e| e['id'] == id }
-        if found
-          if found['url']
-            fname = File.basename(found['url'])
-            FileUtils.rm_f(File.join(UPLOADS_DIR, fname))
+      removed_ref = nil
+      removed_cid = nil
+
+      with_db_write do |db|
+        if db['evidencias'].is_a?(Array)
+          found = db['evidencias'].find { |e| e['id'] == id }
+          if found
+            removed_ref = found['file_id'] || found['url']
+            removed_cid = found['companyId'] || found['tenant_id']
+            db['evidencias'].reject! { |e| e['id'] == id }
           end
-          db['evidencias'].reject! { |e| e['id'] == id }
-          tmp_file = "#{DB_FILE}.tmp"
-          File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-          File.rename(tmp_file, DB_FILE)
         end
       end
+
+      del_info = removed_ref ? STORAGE_ENGINE.release_file!(removed_ref, company_id: removed_cid, is_super_admin: true) : { deleted_blob: false }
+
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res.body = { status: 'ok' }.to_json
+      res.body = { status: 'ok', ok: true, deleted_blob: del_info[:deleted_blob], freed_bytes: del_info[:freed_bytes].to_i }.to_json
     rescue => e
       res.status = 500
       res.body = { error: e.message }.to_json
@@ -1571,7 +1967,7 @@ mount_api(server, '/api/delete_evidence') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Borrado Atómico Real de Registros Físicos (Trabajadores, Cargos, Procesos, Empresas)
+# API: Borrado Atómico Real de Registros Físicos + Limpieza de Archivos Asociados
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/delete_record') do |req, res|
   add_cors_headers(res)
@@ -1582,78 +1978,97 @@ mount_api(server, '/api/delete_record') do |req, res|
       payload = JSON.parse(req.body)
       type = payload['type'].to_s
       id = payload['id'].to_s
+      now = Time.now
+      removed_objects = []
+      deleted_company_id = nil
 
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-
-      case type
-      when 'trabajador'
-        if db['trabajadores'].is_a?(Array)
-          db['trabajadores'].reject! { |t| t['id'] == id }
-        end
-      when 'job_position'
-        if db['job_positions'].is_a?(Array)
-          db['job_positions'].reject! { |jp| jp['id'] == id }
-        end
-        if db['process_activity_positions'].is_a?(Array)
-          db['process_activity_positions'].reject! { |pap| pap['job_position_id'] == id }
-        end
-        if db['process_activities'].is_a?(Array)
-          db['process_activities'].each do |act|
-            if act['job_position_id'] == id
-              act['job_position_id'] = nil
-              act['job_position_title'] = nil
+      with_db_write do |db|
+        case type
+        when 'trabajador'
+          if db['trabajadores'].is_a?(Array)
+            db['trabajadores'].reject! do |t|
+              if t['id'] == id
+                removed_objects << t
+                true
+              else
+                false
+              end
+            end
+          end
+          if db['employee_folder_documents'].is_a?(Array)
+            db['employee_folder_documents'].reject! do |d|
+              if d['employee_id'] == id || d['trabajadorId'] == id
+                removed_objects << d
+                true
+              else
+                false
+              end
+            end
+          end
+        when 'job_position'
+          db['job_positions']&.reject! { |jp| jp['id'] == id }
+          db['process_activity_positions']&.reject! { |pap| pap['job_position_id'] == id }
+          if db['process_activities'].is_a?(Array)
+            db['process_activities'].each do |act|
+              if act['job_position_id'] == id
+                act['job_position_id'] = nil
+                act['job_position_title'] = nil
+              end
+            end
+          end
+          if db['trabajadores'].is_a?(Array)
+            db['trabajadores'].each { |t| t['job_position_id'] = nil if t['job_position_id'] == id }
+          end
+        when 'process'
+          db['processes']&.reject! { |p| p['id'] == id }
+          removed_act_ids = []
+          if db['process_activities'].is_a?(Array)
+            db['process_activities'].reject! do |act|
+              if act['process_id'] == id
+                removed_act_ids << act['id']
+                true
+              else
+                false
+              end
+            end
+          end
+          db['process_activity_positions']&.reject! { |pap| removed_act_ids.include?(pap['process_activity_id']) }
+        when 'empresa'
+          deleted_company_id = id
+          db['empresas']&.reject! { |e| e['id'] == id }
+          db['evaluaciones']&.delete(id)
+          db['diagramas']&.delete(id)
+          db['evidencias']&.reject! { |ev| ev['companyId'] == id || ev['tenant_id'] == id }
+          db['trabajadores']&.reject! { |t| t['companyId'] == id || t['empresaId'] == id }
+          db['job_positions']&.reject! { |jp| jp['tenant_id'] == id }
+          db['processes']&.reject! { |p| p['tenant_id'] == id }
+          db['process_activities']&.reject! { |pa| pa['tenant_id'] == id }
+          db['process_activity_positions']&.reject! { |pap| pap['tenant_id'] == id }
+        when 'mantenimiento'
+          if db['mantenimientos'].is_a?(Array)
+            db['mantenimientos'].reject! do |m|
+              if m['id'] == id
+                removed_objects << m
+                true
+              else
+                false
+              end
             end
           end
         end
-        if db['trabajadores'].is_a?(Array)
-          db['trabajadores'].each do |t|
-            t['job_position_id'] = nil if t['job_position_id'] == id
-          end
-        end
-      when 'process'
-        if db['processes'].is_a?(Array)
-          db['processes'].reject! { |p| p['id'] == id }
-        end
-        removed_act_ids = []
-        if db['process_activities'].is_a?(Array)
-          db['process_activities'].reject! do |act|
-            if act['process_id'] == id
-              removed_act_ids << act['id']
-              true
-            else
-              false
-            end
-          end
-        end
-        if db['process_activity_positions'].is_a?(Array)
-          db['process_activity_positions'].reject! { |pap| removed_act_ids.include?(pap['process_activity_id']) }
-        end
-      when 'empresa'
-        if db['empresas'].is_a?(Array)
-          db['empresas'].reject! { |e| e['id'] == id }
-        end
-        db['evaluaciones']&.delete(id)
-        db['diagramas']&.delete(id)
-        db['trabajadores']&.reject! { |t| t['companyId'] == id || t['empresaId'] == id }
-        db['job_positions']&.reject! { |jp| jp['tenant_id'] == id }
-        db['processes']&.reject! { |p| p['tenant_id'] == id }
-        db['process_activities']&.reject! { |pa| pa['tenant_id'] == id }
-        db['process_activity_positions']&.reject! { |pap| pap['tenant_id'] == id }
+        db['updatedAt'] = now.iso8601
       end
 
-      now = Time.now
-      db['updatedAt'] = now.iso8601
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      # Liberar archivos físicos huérfanos tras borrado atómico en BD
+      STORAGE_ENGINE.delete_company_files!(deleted_company_id) if deleted_company_id
+      removed_objects.each { |obj| STORAGE_ENGINE.release_references_in_object!(obj, is_super_admin: true) }
 
-      audit_entry = {
+      append_audit!({
         timestamp: now.iso8601,
         action: 'DELETE_RECORD',
         recordType: type,
         recordId: id
-      }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      })
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', type: type, id: id, timestamp: now.iso8601 }.to_json
@@ -1668,16 +2083,7 @@ mount_api(server, '/api/delete_record') do |req, res|
 end
 
 # -----------------------------------------------------------------------------
-# API: Health Check
-# -----------------------------------------------------------------------------
-mount_api(server, '/api/health') do |req, res|
-  add_cors_headers(res)
-  res['Content-Type'] = 'application/json; charset=utf-8'
-  res.body = { status: 'ok', time: Time.now.iso8601, db_exists: File.exist?(DB_FILE), uploads: Dir.glob(File.join(UPLOADS_DIR, '*')).size }.to_json
-end
-
-# -----------------------------------------------------------------------------
-# API: Cargar Diagrama (Mapa de Procesos / Organigrama) Físicamente en Disco
+# API: Cargar Diagrama (Mapa de Procesos / Organigrama) Optimizado + Deduplicado
 # -----------------------------------------------------------------------------
 mount_api(server, '/api/upload_diagram') do |req, res|
   add_cors_headers(res)
@@ -1686,91 +2092,120 @@ mount_api(server, '/api/upload_diagram') do |req, res|
   elsif req.request_method == 'POST'
     begin
       payload = JSON.parse(req.body)
-      company_id = payload['companyId'] || 'emp-1790438946268'
       tipo = payload['tipo'] || 'mapa_procesos'
-      nombre = payload['nombre'] || "#{tipo}.png"
-      data_url = payload['dataUrl'] || ''
-      mime_type = payload['tipoMime'] || payload['tipo'] || 'image/png'
+      nombre = payload['nombre'] || "#{tipo}.webp"
+      data_url = payload['dataUrl'] || payload['data_url'] || ''
+      mime_type = payload['tipoMime'] || payload['mime_type'] || ''
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
 
-      if data_url.include?(',')
-        header, b64 = data_url.split(',', 2)
-        binary_data = Base64.decode64(b64)
-      else
-        binary_data = Base64.decode64(data_url)
-      end
+      db_check = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+      company_id = resolve_authorized_tenant!(req, payload, db_check)
+      old_diag_ref = db_check.dig('diagramas', company_id, tipo, 'file_id') || db_check.dig('diagramas', company_id, tipo, 'url')
 
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      tenant_id = resolve_authorized_tenant!(req, payload, db)
-      company_id = tenant_id
+      stored = if payload['file_id'] && payload['url'] && payload['url'].to_s.include?('/api/files/')
+                 {
+                   'id' => payload['file_id'],
+                   'url' => payload['url'],
+                   'original_name' => nombre,
+                   'mime_type' => mime_type.empty? ? 'image/webp' : mime_type,
+                   'original_bytes' => payload['original_bytes'].to_i,
+                   'optimized_bytes' => payload['optimized_bytes'].to_i,
+                   'disk_bytes' => payload['disk_bytes'].to_i,
+                   'savings_pct' => payload['savings_pct'].to_f,
+                   'deduplicated' => payload['deduplicated'] == true,
+                   'sha256' => payload['sha256'].to_s
+                 }
+               else
+                 STORAGE_ENGINE.store_data_url!(
+                   company_id: company_id,
+                   data_url: data_url,
+                   filename: nombre,
+                   mime_type: mime_type,
+                   category: 'diagram',
+                   module_name: "diagrama_#{tipo}",
+                   replace_file_id: old_diag_ref,
+                   base_prefix: base_prefix
+                 )
+               end
 
-      clean_name = nombre.gsub(/[^a-zA-Z0-9_\.-]/, '_')
-      timestamp = Time.now.strftime('%Y%m%d_%H%M%S')
-      ext = File.extname(clean_name)
-      ext = '.png' if ext.empty?
-      
-      # Almacenamiento Aislado por Inquilino (Bloque 5 MinIO S3)
-      s3_relative_key = "tenants/#{company_id}/diagramas/#{tipo}_#{timestamp}#{ext}"
-      url_path, s3_key = save_tenant_isolated_file(s3_relative_key, binary_data)
-
-      db['diagramas'] ||= {}
-      db['diagramas'][company_id] ||= {}
+      url_path = stored['url']
+      eff_size = stored['optimized_bytes'].to_i > 0 ? stored['optimized_bytes'].to_i : stored['disk_bytes'].to_i
 
       diag_record = {
         'id' => "diag-#{company_id}-#{tipo}",
+        'file_id' => stored['id'],
         'companyId' => company_id,
         'tenant_id' => company_id,
         'numeral' => "__DIAGRAMA_#{tipo.upcase}__",
         'tipoDiagrama' => tipo,
         'nombre' => nombre,
-        'tamanio' => binary_data.bytesize,
-        'tipo' => mime_type,
+        'tamanio' => eff_size,
+        'original_bytes' => stored['original_bytes'],
+        'optimized_bytes' => stored['optimized_bytes'],
+        'savings_pct' => stored['savings_pct'],
+        'deduplicated' => stored['deduplicated'],
+        'sha256' => stored['sha256'],
+        'tipo' => stored['mime_type'] || mime_type,
         'url' => url_path,
-        's3_key' => s3_key,
         'dataUrl' => url_path,
         'esOficial' => true,
         'fechaCargue' => Time.now.iso8601
       }
-      db['diagramas'][company_id][tipo] = diag_record
 
-      # Sincronizar alias si corresponde a Ladrillos Ochoa
-      if company_id == 'emp-1790438946268'
-        db['diagramas']['emp-004'] ||= {}
-        db['diagramas']['emp-004'][tipo] = diag_record.merge('companyId' => 'emp-004', 'id' => "diag-emp-004-#{tipo}")
-      elsif company_id == 'emp-004'
-        db['diagramas']['emp-1790438946268'] ||= {}
-        db['diagramas']['emp-1790438946268'][tipo] = diag_record.merge('companyId' => 'emp-1790438946268', 'id' => "diag-emp-1790438946268-#{tipo}")
-      end
+      with_db_write do |db|
+        db['diagramas'] ||= {}
+        db['diagramas'][company_id] ||= {}
+        db['diagramas'][company_id][tipo] = diag_record
 
-      # Actualizar metadatos en empresa
-      emp = db['empresas']&.find { |e| e['id'] == company_id || (company_id == 'emp-004' && e['id'] == 'emp-1790438946268') }
-      if emp
-        if tipo == 'mapa_procesos'
-          emp['tieneMapaProcesos'] = true
-          emp['mapaProcesosUrl'] = "/uploads/#{disk_filename}"
-        elsif tipo == 'organigrama'
-          emp['tieneOrganigrama'] = true
-          emp['organigramaUrl'] = "/uploads/#{disk_filename}"
+        if company_id == 'emp-1790438946268'
+          db['diagramas']['emp-004'] ||= {}
+          db['diagramas']['emp-004'][tipo] = diag_record.merge('companyId' => 'emp-004', 'id' => "diag-emp-004-#{tipo}")
+        elsif company_id == 'emp-004'
+          db['diagramas']['emp-1790438946268'] ||= {}
+          db['diagramas']['emp-1790438946268'][tipo] = diag_record.merge('companyId' => 'emp-1790438946268', 'id' => "diag-emp-1790438946268-#{tipo}")
+        end
+
+        emp = db['empresas']&.find { |e| e['id'] == company_id || (company_id == 'emp-004' && e['id'] == 'emp-1790438946268') }
+        if emp
+          if tipo == 'mapa_procesos'
+            emp['tieneMapaProcesos'] = true
+            emp['mapaProcesosUrl'] = url_path
+          elsif tipo == 'organigrama'
+            emp['tieneOrganigrama'] = true
+            emp['organigramaUrl'] = url_path
+          end
         end
       end
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
-
-      audit_entry = {
+      append_audit!({
         timestamp: Time.now.iso8601,
         action: 'UPLOAD_DIAGRAM',
         companyId: company_id,
         tipoDiagrama: tipo,
         filename: nombre,
-        sizeBytes: binary_data.bytesize
-      }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+        file_id: stored['id'],
+        original_bytes: stored['original_bytes'],
+        disk_bytes: stored['disk_bytes'],
+        savings_pct: stored['savings_pct']
+      })
 
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res.body = { status: 'ok', diagrama: diag_record }.to_json
+      res.body = { status: 'ok', ok: true, diagrama: diag_record, file: stored }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
+    rescue SecurityTenantIsolationError => sec_err
+      res.status = 403
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: sec_err.message }.to_json
     rescue => e
       res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { error: e.message }.to_json
     end
   else
@@ -1873,7 +2308,7 @@ mount_api(server, '/api/ai/generate') do |req, res|
           promptChars: prompt.length,
           outputChars: generated_text.length
         }
-        File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+        append_audit!(audit_entry)
 
         res['Content-Type'] = 'application/json; charset=utf-8'
         res.body = { status: 'ok', text: generated_text, model: model }.to_json
@@ -1931,7 +2366,7 @@ mount_api(server, '/api/notifications/send_email') do |req, res|
         tipo: tipo,
         companyId: company_id
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', envio: registro_envio }.to_json
@@ -1957,42 +2392,61 @@ mount_api(server, '/api/signatures') do |req, res|
       payload = JSON.parse(req.body)
       client_ip = req['x-forwarded-for'] || req.peeraddr[3] rescue '127.0.0.1'
       timestamp_iso = Time.now.iso8601
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+      cid = payload['companyId'] || payload['tenant_id'] || 'emp-1790438946268'
+
+      raw_sig = payload['firmaDataUrl'] || payload['firmaBase64'] || ''
+      sig_url = raw_sig
+      sig_file_id = nil
+      if raw_sig.to_s.start_with?('data:')
+        rec = STORAGE_ENGINE.store_data_url!(
+          company_id: cid,
+          data_url: raw_sig,
+          filename: "firma_#{payload['trabajadorId'] || Time.now.to_i}.webp",
+          category: 'signature',
+          module_name: 'signatures',
+          base_prefix: base_prefix
+        )
+        sig_url = rec['url']
+        sig_file_id = rec['id']
+      end
 
       firma_record = {
         'id' => "sig-#{Time.now.to_i}-#{rand(1000..9999)}",
+        'file_id' => sig_file_id,
         'trabajadorId' => payload['trabajadorId'],
-        'nombre' => payload['nombre'],
-        'documentoIdentidad' => payload['documentoIdentidad'],
-        'cargo' => payload['cargo'],
-        'documentoCodigo' => payload['documentoCodigo'],
-        'tipoDocumento' => payload['tipoDocumento'],
+        'nombre' => payload['nombre'] || payload['trabajadorNombre'],
+        'documentoIdentidad' => payload['documentoIdentidad'] || payload['trabajadorCedula'],
+        'cargo' => payload['cargo'] || payload['trabajadorCargo'],
+        'documentoCodigo' => payload['documentoCodigo'] || payload['documentoId'],
+        'tipoDocumento' => payload['tipoDocumento'] || payload['documentoTitulo'],
         'fechaHoraISO' => timestamp_iso,
         'ipCliente' => client_ip,
         'userAgent' => req['user-agent'] || '',
-        'hashDocumento' => payload['hashDocumento'] || Digest::SHA256.hexdigest("#{payload['documentoCodigo']}_#{timestamp_iso}"),
-        'firmaDataUrl' => payload['firmaDataUrl'],
-        'companyId' => payload['companyId']
+        'hashDocumento' => payload['hashDocumento'] || Digest::SHA256.hexdigest("#{payload['documentoCodigo'] || payload['documentoId']}_#{timestamp_iso}"),
+        'firmaDataUrl' => sig_url,
+        'companyId' => cid
       }
 
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      db['firmas'] ||= []
-      db['firmas'] << firma_record
+      with_db_write do |db|
+        db['firmas'] ||= []
+        db['firmas'] << firma_record
+      end
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
-
-      audit_entry = {
+      append_audit!({
         timestamp: timestamp_iso,
         action: 'ELECTRONIC_SIGNATURE',
         trabajadorId: payload['trabajadorId'],
-        documentoCodigo: payload['documentoCodigo'],
+        documentoCodigo: firma_record['documentoCodigo'],
         ip: client_ip
-      }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      })
 
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res.body = { status: 'ok', firma: firma_record }.to_json
+      res.body = { status: 'ok', firma: firma_record, signature: firma_record }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue => e
       res.status = 500
       res.body = { error: e.message }.to_json
@@ -2179,9 +2633,7 @@ mount_api(server, '/api/legal/accept-consent') do |req, res|
       end
 
       # Guardado atómico inmutable
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       # Registro en Auditoría Forense física
       audit_entry = {
@@ -2194,7 +2646,7 @@ mount_api(server, '/api/legal/accept-consent') do |req, res|
         ip: client_ip,
         cryptographic_evidence_hash: cryptographic_evidence_hash
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', record: acceptance_record }.to_json
@@ -2346,9 +2798,7 @@ mount_api(server, '/api/trainings/submit-evaluation') do |req, res|
       end
 
       # Guardar BD
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', evaluation: eval_record }.to_json
@@ -2570,9 +3020,7 @@ mount_api(server, '/api/tenants') do |req, res|
         empresa['ai_context_summary'] = ai_summary
         empresa['updatedAt'] = Time.now.iso8601
 
-        tmp_file = "#{DB_FILE}.tmp"
-        File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-        File.rename(tmp_file, DB_FILE)
+        write_db_atomic!(db)
       end
 
       # Log de auditoría
@@ -2582,7 +3030,7 @@ mount_api(server, '/api/tenants') do |req, res|
         tenant_id: tenant_id,
         company_name: razon
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -2632,6 +3080,23 @@ mount_api(server, '/api/tenants') do |req, res|
         b.empty? ? "Evidencia" : b
       end
 
+      # Helper para leer contenido desde STORAGE_ENGINE (/api/files/fil_...), disco legacy (/uploads/...) o Base64
+      leer_bytes_evidencia = lambda do |url_str, data_url_str = nil|
+        if data_url_str && data_url_str.to_s.start_with?('data:')
+          _, b64 = data_url_str.split(',', 2)
+          return Base64.decode64(b64) if b64
+        end
+        cand_url = url_str.to_s.empty? ? data_url_str.to_s : url_str.to_s
+        if cand_url.include?('/api/files/fil_') || cand_url.start_with?('fil_')
+          fetched = STORAGE_ENGINE.fetch_file_for_tenant(cand_url, requested_company_id: tenant_id, is_super_admin: true)
+          return STORAGE_ENGINE.read_decompressed_bytes(fetched[:abs_path], fetched[:gzipped]) if fetched[:ok]
+        elsif cand_url.start_with?('/uploads/', '/sst/uploads/')
+          disk_path = File.join(DATA_DIR, cand_url.sub(%r{\A/sst/}, '/').sub(%r{\A/}, '').split('?').first)
+          return File.binread(disk_path) if File.exist?(disk_path)
+        end
+        nil
+      end
+
       # 1. Desde evaluaciones[tenant_id][year]
       evaluaciones_empresa.each do |numeral, eval_item|
         next unless eval_item.is_a?(Hash)
@@ -2639,33 +3104,14 @@ mount_api(server, '/api/tenants') do |req, res|
         criterio_nombre = criterio_nombre[0..50] if criterio_nombre.length > 50
 
         # Archivo adjunto directo
-        if eval_item['archivoAdjunto'].is_a?(Hash) && eval_item['archivoAdjunto']['url']
+        if eval_item['archivoAdjunto'].is_a?(Hash) && (eval_item['archivoAdjunto']['url'] || eval_item['archivoAdjunto']['dataUrl'])
           adj = eval_item['archivoAdjunto']
-          nombre_orig = adj['nombre'] || File.basename(adj['url'])
-          contenido = nil
-          
-          # Intentar leer desde Base64
-          if adj['dataUrl'] && adj['dataUrl'].start_with?('data:')
-            _, b64 = adj['dataUrl'].split(',', 2)
-            contenido = Base64.decode64(b64) if b64
-          end
-          
-          # Si no, leer desde disco
-          if !contenido && adj['url']
-            disk_path = File.join(DATA_DIR, adj['url'].sub(%r{\A/sst/}, '/').sub(%r{\A/}, ''))
-            contenido = File.binread(disk_path) if File.exist?(disk_path)
-          end
+          nombre_orig = adj['nombre'] || File.basename(adj['url'].to_s.split('?').first)
+          contenido = leer_bytes_evidencia.call(adj['url'], adj['dataUrl'])
 
-          # Buscar en db['evidencias'] si aún no lo tenemos
           if !contenido
             ev_match = evidencias_totales.find { |ev| ev['url'] == adj['url'] || ev['nombre'] == adj['nombre'] }
-            if ev_match && ev_match['dataUrl'] && ev_match['dataUrl'].start_with?('data:')
-              _, b64 = ev_match['dataUrl'].split(',', 2)
-              contenido = Base64.decode64(b64) if b64
-            elsif ev_match && ev_match['url']
-              disk_path = File.join(DATA_DIR, ev_match['url'].sub(%r{\A/sst/}, '/').sub(%r{\A/}, ''))
-              contenido = File.binread(disk_path) if File.exist?(disk_path)
-            end
+            contenido = leer_bytes_evidencia.call(ev_match['url'], ev_match['dataUrl']) if ev_match
           end
 
           if contenido && !contenido.empty?
@@ -2685,24 +3131,18 @@ mount_api(server, '/api/tenants') do |req, res|
         if eval_item['fuentes'].is_a?(Array)
           eval_item['fuentes'].each do |fuente|
             next unless fuente.is_a?(Hash) && fuente['url']
-            next if fuente['origen'] == 'REPOSITORIO_BASE' # Ignorar plantillas neutras base
+            next if fuente['origen'] == 'REPOSITORIO_BASE'
             next if fuente['url'].include?('docs.google.com') || fuente['url'].include?('drive.google.com')
-            
+
             f_url = fuente['url']
-            nombre_orig = fuente['titulo'] || File.basename(f_url)
+            nombre_orig = fuente['titulo'] || File.basename(f_url.split('?').first)
             ext = File.extname(nombre_orig)
             ext = '.pdf' if ext.empty?
-            
-            contenido = nil
-            disk_path = File.join(DATA_DIR, f_url.sub(%r{\A/sst/}, '/').sub(%r{\A/}, ''))
-            contenido = File.binread(disk_path) if File.exist?(disk_path)
-            
+
+            contenido = leer_bytes_evidencia.call(f_url, nil)
             if !contenido
               ev_match = evidencias_totales.find { |ev| ev['url'] == f_url || ev['nombre'] == nombre_orig }
-              if ev_match && ev_match['dataUrl'] && ev_match['dataUrl'].start_with?('data:')
-                _, b64 = ev_match['dataUrl'].split(',', 2)
-                contenido = Base64.decode64(b64) if b64
-              end
+              contenido = leer_bytes_evidencia.call(ev_match['url'], ev_match['dataUrl']) if ev_match
             end
 
             if contenido && !contenido.empty?
@@ -2726,20 +3166,11 @@ mount_api(server, '/api/tenants') do |req, res|
         next if ev['origen'] == 'REPOSITORIO_BASE'
 
         numeral = ev['numeral'] || 'SST'
-        nombre_orig = ev['nombre'] || File.basename(ev['url'] || 'evidencia.pdf')
+        nombre_orig = ev['nombre'] || File.basename((ev['url'] || 'evidencia.pdf').split('?').first)
         ext = File.extname(nombre_orig)
         ext = '.pdf' if ext.empty?
 
-        contenido = nil
-        if ev['dataUrl'] && ev['dataUrl'].start_with?('data:')
-          _, b64 = ev['dataUrl'].split(',', 2)
-          contenido = Base64.decode64(b64) if b64
-        end
-        if !contenido && ev['url']
-          disk_path = File.join(DATA_DIR, ev['url'].sub(%r{\A/sst/}, '/').sub(%r{\A/}, ''))
-          contenido = File.binread(disk_path) if File.exist?(disk_path)
-        end
-
+        contenido = leer_bytes_evidencia.call(ev['url'], ev['dataUrl'])
         if contenido && !contenido.empty?
           h = Digest::MD5.hexdigest(contenido)
           unless hashes_vistos[h]
@@ -2821,60 +3252,82 @@ mount_api(server, '/api/master-templates') do |req, res|
         next
       end
 
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      templates = db['master_standard_templates'] || []
-      tpl_idx = templates.find_index { |t| t['standard_numeral'] == numeral }
-      
-      template_item = tpl_idx ? templates[tpl_idx] : {
-        'id' => "tpl-#{numeral.gsub('.', '-')}",
-        'standard_numeral' => numeral,
-        'standard_name' => payload['standard_name'] || "Estándar #{numeral}"
-      }
+      template_item = nil
+      old_file_ref = nil
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+      stored = nil
 
-      template_item['template_title'] = payload['template_title'] if payload['template_title']
-      template_item['description_guide'] = payload['description_guide'] if payload['description_guide']
-      template_item['version'] = payload['version'] || template_item['version'] || '1.0'
-      template_item['is_active'] = payload['is_active'] != false
-      template_item['updated_at'] = Time.now.utc.iso8601
-
-      if payload['dataUrl'] && payload['dataUrl'].start_with?('data:')
+      if payload['dataUrl'] && payload['dataUrl'].to_s.start_with?('data:')
         nombre_archivo = payload['file_name'] || "PLANTILLA_NEUTRA_#{numeral.gsub('.', '_')}.docx"
-        template_dir = File.join(UPLOADS_DIR, 'templates')
-        FileUtils.mkdir_p(template_dir)
-        disk_path = File.join(template_dir, nombre_archivo)
-        
-        _, b64 = payload['dataUrl'].split(',', 2)
-        if b64
-          File.open(disk_path, 'wb') { |f| f.write(Base64.decode64(b64)) }
+        stored = STORAGE_ENGINE.store_data_url!(
+          company_id: 'master_templates',
+          data_url: payload['dataUrl'],
+          filename: nombre_archivo,
+          mime_type: payload['mime_type'] || '',
+          category: 'evidence',
+          module_name: 'master_templates',
+          base_prefix: base_prefix
+        )
+      end
+
+      with_db_write do |db|
+        templates = db['master_standard_templates'] || []
+        tpl_idx = templates.find_index { |t| t['standard_numeral'] == numeral }
+
+        template_item = tpl_idx ? templates[tpl_idx] : {
+          'id' => "tpl-#{numeral.gsub('.', '-')}",
+          'standard_numeral' => numeral,
+          'standard_name' => payload['standard_name'] || "Estándar #{numeral}"
+        }
+
+        template_item['template_title'] = payload['template_title'] if payload['template_title']
+        template_item['description_guide'] = payload['description_guide'] if payload['description_guide']
+        template_item['version'] = payload['version'] || template_item['version'] || '1.0'
+        template_item['is_active'] = payload['is_active'] != false
+        template_item['updated_at'] = Time.now.utc.iso8601
+
+        if stored
+          old_file_ref = template_item['file_id'] || template_item['file_url']
+          template_item['file_id'] = stored['id']
+          template_item['file_name'] = stored['original_name']
+          template_item['mime_type'] = stored['mime_type']
+          template_item['file_size'] = stored['disk_bytes']
+          template_item['original_bytes'] = stored['original_bytes']
+          template_item['savings_pct'] = stored['savings_pct']
+          template_item['sha256'] = stored['sha256']
+          template_item['file_url'] = stored['url']
+          template_item['dataUrl'] = stored['url']
+          template_item['has_file'] = true
+        elsif payload['has_file'] == false || payload['action'] == 'DELETE'
+          old_file_ref = template_item['file_id'] || template_item['file_url']
+          template_item['has_file'] = false
+          template_item['file_id'] = ''
+          template_item['file_name'] = ''
+          template_item['file_url'] = ''
+          template_item['dataUrl'] = ''
+          template_item['file_size'] = 0
         end
 
-        template_item['file_name'] = nombre_archivo
-        template_item['mime_type'] = payload['mime_type'] || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        template_item['file_size'] = payload['file_size'] || (File.exist?(disk_path) ? File.size(disk_path) : 0)
-        template_item['file_s3_key'] = "master-base-templates/#{numeral}_#{nombre_archivo}"
-        template_item['file_url'] = "/uploads/templates/#{nombre_archivo}"
-        template_item['dataUrl'] = payload['dataUrl']
-        template_item['has_file'] = true
-      elsif payload['has_file'] == false || payload['action'] == 'DELETE'
-        template_item['has_file'] = false
-        template_item['file_name'] = ''
-        template_item['file_url'] = ''
-        template_item['dataUrl'] = ''
-        template_item['file_size'] = 0
+        if tpl_idx
+          templates[tpl_idx] = template_item
+        else
+          templates << template_item
+        end
+
+        db['master_standard_templates'] = templates
+        db['updatedAt'] = Time.now.utc.iso8601
       end
 
-      if tpl_idx
-        templates[tpl_idx] = template_item
-      else
-        templates << template_item
+      if old_file_ref && !old_file_ref.to_s.empty? && (!stored || old_file_ref != stored['id'])
+        STORAGE_ENGINE.release_file!(old_file_ref, company_id: 'master_templates', is_super_admin: true)
       end
-
-      db['master_standard_templates'] = templates
-      db['updatedAt'] = Time.now.utc.iso8601
-      File.open(DB_FILE, 'w') { |f| f.write(JSON.pretty_generate(db)) }
 
       res['Content-Type'] = 'application/json; charset=utf-8'
-      res.body = { ok: true, template: template_item }.to_json
+      res.body = { ok: true, template: template_item, file: stored }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue => err
       res.status = 500
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -3269,9 +3722,7 @@ mount_api(server, '/api/processes/ai-suggest-map') do |req, res|
       end
 
       # Guardar BD en disco de manera atómica
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       # Log de Auditoría
       audit_entry = {
@@ -3281,7 +3732,7 @@ mount_api(server, '/api/processes/ai-suggest-map') do |req, res|
         processes_count: saved_processes.size,
         activities_count: saved_activities.size
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) }
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -3837,9 +4288,7 @@ mount_api(server, '/api/admin/memberships') do |req, res|
             'activo' => true
           }
         end
-        tmp_file = "#{DB_FILE}.tmp.#{Process.pid}"
-        File.write(tmp_file, JSON.pretty_generate(db))
-        File.rename(tmp_file, DB_FILE)
+        write_db_atomic!(db, already_locked: true)
       end
 
       res.status = 200
@@ -3935,7 +4384,7 @@ mount_api(server, '/api/auth/switch-tenant') do |req, res|
         rol: membership['rol'],
         ip: client_ip
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -4139,7 +4588,7 @@ mount_api(server, '/api/worker/auth') do |req, res|
         rol: 'TRABAJADOR',
         ip: client_ip
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -4291,9 +4740,7 @@ mount_api(server, '/api/worker/sign-onboarding') do |req, res|
         'companyId' => tenant_id
       }
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       audit_entry = {
         timestamp: timestamp_iso,
@@ -4304,10 +4751,14 @@ mount_api(server, '/api/worker/sign-onboarding') do |req, res|
         sha256: sha256_hash,
         ip: client_ip
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', record: sig_record, s3_key: s3_key, worker: worker }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -4353,8 +4804,11 @@ mount_api(server, '/api/worker/sign-document') do |req, res|
       bogota_time = (timestamp_now.utc - 5*3600).strftime('%Y-%m-%d %H:%M:%S UTC-5 (Bogotá)')
       clean_doc = doc_id.to_s.gsub(/[^a-zA-Z0-9_-]/, '_')
 
-      # Si sig_data es una ruta local (/uploads/...), leer el binario; si es Base64, decodificar
-      if sig_data.start_with?('/uploads/')
+      # Si sig_data es una ruta de archivo (/api/files/... o /uploads/...), leer binario; si es Base64, decodificar
+      if sig_data.include?('/api/files/fil_') || sig_data.start_with?('fil_')
+        fetched = STORAGE_ENGINE.fetch_file_for_tenant(sig_data, requested_company_id: tenant_id, is_super_admin: true)
+        png_data = fetched[:ok] ? STORAGE_ENGINE.read_decompressed_bytes(fetched[:abs_path], fetched[:gzipped]) : sig_data
+      elsif sig_data.start_with?('/uploads/')
         rel_path = sig_data.sub(%r{^/uploads/}, '').split('?').first
         disk_sig = File.join(UPLOADS_DIR, rel_path)
         png_data = File.exist?(disk_sig) ? File.binread(disk_sig) : sig_data
@@ -4518,9 +4972,7 @@ mount_api(server, '/api/worker/sign-document') do |req, res|
         'pdf_s3_key' => pdf_s3_key
       }
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       audit_entry = {
         timestamp: timestamp_iso,
@@ -4532,10 +4984,14 @@ mount_api(server, '/api/worker/sign-document') do |req, res|
         pdf_s3_key: pdf_s3_key,
         ip: client_ip
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |af| af.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', signature: sig_record, pdf_s3_key: pdf_s3_key, sha256_hash: sha256_hash }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -4600,6 +5056,10 @@ mount_api(server, '/api/admin/manual-signatures-audit') do |req, res|
         },
         'audit_list' => audit_list
       }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -4635,88 +5095,105 @@ mount_api(server, '/api/worker/register-signature') do |req, res|
         next
       end
 
-      if sig_data.include?(',')
-        _, b64 = sig_data.split(',', 2)
-      else
-        b64 = sig_data
-      end
-      png_data = Base64.decode64(b64)
-
       timestamp_now = Time.now
       timestamp_iso = timestamp_now.iso8601
       bogota_time = (timestamp_now.utc - 5*3600).strftime('%d/%m/%Y a las %H:%M:%S (Hora Legal Colombia UTC-5)')
-      sha256_hash = Digest::SHA256.hexdigest("SIG_BASE_#{tenant_id}_#{worker_id}_#{timestamp_iso}_#{png_data.length}")
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
 
-      # Bloque 5: Ruta de almacenamiento S3 / MinIO obligatoria por tenant_id:
-      # tenants/{tenant_id}/workers/{worker_id}/firma_base.png
-      s3_key = "tenants/#{tenant_id}/workers/#{worker_id}/firma_base.png"
-      sig_public_url, _ = save_tenant_isolated_file(s3_key, png_data)
-      sig_url_versioned = "#{sig_public_url}?v=#{timestamp_now.to_i}"
+      trabajadores_pre = db['trabajadores'] || []
+      worker_pre = trabajadores_pre.find { |t| t['id'] == worker_id && (t['tenant_id'] == tenant_id || t['companyId'] == tenant_id) }
+      old_sig_ref = worker_pre ? (worker_pre['signature_file_id'] || worker_pre['signature_url']) : nil
+
+      stored_sig = STORAGE_ENGINE.store_data_url!(
+        company_id: tenant_id,
+        data_url: sig_data,
+        filename: "firma_base_#{worker_id}.webp",
+        category: 'signature',
+        module_name: 'worker_signatures',
+        replace_file_id: old_sig_ref,
+        base_prefix: base_prefix
+      )
+      sig_public_url = stored_sig['url']
+      s3_key = stored_sig['id']
+      sig_url_versioned = sig_public_url
+      sha256_hash = stored_sig['sha256']
 
       client_ip, _ = extract_client_ip(req)
       user_agent = req['user-agent'] || ''
 
-      trabajadores = db['trabajadores'] || []
-      worker = trabajadores.find { |t| t['id'] == worker_id && (t['tenant_id'] == tenant_id || t['companyId'] == tenant_id) }
+      worker = nil
+      with_db_write do |db_w|
+        trabajadores = db_w['trabajadores'] || []
+        worker = trabajadores.find { |t| t['id'] == worker_id && (t['tenant_id'] == tenant_id || t['companyId'] == tenant_id) }
 
-      if worker
-        worker['tenant_id'] = tenant_id
-        worker['companyId'] = tenant_id
-        worker['has_registered_signature'] = true
-        worker['signature_svg'] = sig_data
-        worker['signature_s3_key'] = s3_key
-        worker['signature_url'] = sig_url_versioned
-        worker['signature_image_url'] = sig_url_versioned
-        worker['firma_digital_url'] = sig_url_versioned
-        worker['firma_base64'] = sig_data
-        worker['politica_datos_aceptada'] = true if worker['politica_datos_aceptada'].nil?
-        worker['notificacion_riesgos_aceptada'] = true if worker['notificacion_riesgos_aceptada'].nil?
-        worker['fecha_aceptacion_terminos'] ||= timestamp_iso
-        worker['signature_registered_at'] = timestamp_iso
-        worker['signature_registered_bogota'] = bogota_time
-        worker['signature_ip_address'] = client_ip
-        worker['signature_sha256'] = sha256_hash
+        if worker
+          worker['tenant_id'] = tenant_id
+          worker['companyId'] = tenant_id
+          worker['has_registered_signature'] = true
+          worker['signature_file_id'] = stored_sig['id']
+          worker['signature_svg'] = sig_url_versioned
+          worker['signature_s3_key'] = s3_key
+          worker['signature_url'] = sig_url_versioned
+          worker['signature_image_url'] = sig_url_versioned
+          worker['firma_digital_url'] = sig_url_versioned
+          worker['firma_base64'] = sig_url_versioned
+          worker['politica_datos_aceptada'] = true if worker['politica_datos_aceptada'].nil?
+          worker['notificacion_riesgos_aceptada'] = true if worker['notificacion_riesgos_aceptada'].nil?
+          worker['fecha_aceptacion_terminos'] ||= timestamp_iso
+          worker['signature_registered_at'] = timestamp_iso
+          worker['signature_registered_bogota'] = bogota_time
+          worker['signature_ip_address'] = client_ip
+          worker['signature_sha256'] = sha256_hash
+        end
+
+        # Registro de auditoría forense (Ley 527 de 1999) SIN incrustar Base64
+        db_w['employee_document_signatures'] ||= []
+        db_w['employee_document_signatures'] << {
+          'id' => "sig-reg-#{Time.now.to_i}-#{rand(1000..9999)}",
+          'tenant_id' => tenant_id,
+          'companyId' => tenant_id,
+          'employee_id' => worker_id,
+          'trabajadorId' => worker_id,
+          'document_type' => 'REGISTRO_FIRMA_BASE',
+          'document_title' => 'Registro y Depósito de Firma Digital Base',
+          'is_signed' => true,
+          'signed_at' => timestamp_iso,
+          'bogota_timestamp' => bogota_time,
+          'signature_file_id' => stored_sig['id'],
+          'signature_image_file' => sig_url_versioned,
+          'signature_svg_or_base64' => sig_url_versioned,
+          'signature_s3_key' => s3_key,
+          'signature_sha256' => sha256_hash,
+          'sha256_hash' => sha256_hash,
+          'signer_ip' => client_ip,
+          'signer_user_agent' => user_agent,
+          'pdf_s3_key' => s3_key,
+          'legal_traceability_legend' => "Firmado digitalmente el #{bogota_time} | IP: #{client_ip} | Hash: #{sha256_hash} | Validez probatoria Ley 527 de 1999"
+        }
       end
-
-      # Registro de auditoría forense (Ley 527 de 1999)
-      db['employee_document_signatures'] ||= []
-      db['employee_document_signatures'] << {
-        'id' => "sig-reg-#{Time.now.to_i}-#{rand(1000..9999)}",
-        'tenant_id' => tenant_id,
-        'companyId' => tenant_id,
-        'employee_id' => worker_id,
-        'trabajadorId' => worker_id,
-        'document_type' => 'REGISTRO_FIRMA_BASE',
-        'document_title' => 'Registro y Depósito de Firma Digital Base',
-        'is_signed' => true,
-        'signed_at' => timestamp_iso,
-        'bogota_timestamp' => bogota_time,
-        'signature_image_file' => sig_url_versioned,
-        'signature_svg_or_base64' => sig_data,
-        'signature_s3_key' => s3_key,
-        'signature_sha256' => sha256_hash,
-        'sha256_hash' => sha256_hash,
-        'signer_ip' => client_ip,
-        'signer_user_agent' => user_agent,
-        'pdf_s3_key' => s3_key,
-        'legal_traceability_legend' => "Firmado digitalmente el #{bogota_time} | IP: #{client_ip} | Hash: #{sha256_hash} | Validez probatoria Ley 527 de 1999"
-      }
-
-      File.open(DB_FILE, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
         status: 'ok',
         success: true,
-        message: 'Firma digital registrada con éxito.',
+        message: 'Firma digital registrada y optimizada con éxito.',
         worker: worker,
+        file: stored_sig,
         signature_url: sig_url_versioned,
-        signature_svg: sig_data,
+        signature_svg: sig_url_versioned,
         s3_key: s3_key,
         bogota_time: bogota_time,
         sha256_hash: sha256_hash,
         traceability_legend: "Firmado digitalmente el #{bogota_time} | IP: #{client_ip} | Hash: #{sha256_hash} | Validez probatoria Ley 527 de 1999"
       }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { error: val_err.message }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -4874,23 +5351,40 @@ mount_api(server, '/api/companies/institutional-signatures') do |req, res|
       end
 
       sig_rep = payload['legal_rep_signature_data'] || payload['legal_rep_signature_base64'] || payload['legal_rep_signature']
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
       if sig_rep && !sig_rep.to_s.strip.empty?
-        raw_b64 = sig_rep.to_s
-        is_svg = raw_b64.include?('image/svg') || raw_b64.include?('<svg')
-        ext = is_svg ? 'svg' : 'png'
-        raw_b64_clean = raw_b64.include?(',') ? raw_b64.split(',', 2)[1] : raw_b64
-        file_bytes = is_svg && !raw_b64.include?(';base64,') ? raw_b64 : Base64.decode64(raw_b64_clean)
-        
-        filename = "sig_inst_rep_legal_#{company_id}.#{ext}"
-        file_path = File.join(UPLOADS_DIR, filename)
-        FileUtils.mkdir_p(UPLOADS_DIR)
-        File.open(file_path, 'wb') { |f| f.write(file_bytes) }
-        
-        emp['legal_rep_signature_s3_key'] = "tenants/#{company_id}/signatures/rep_legal.#{ext}"
-        emp['legal_rep_signature_url'] = "/uploads/#{filename}?v=#{timestamp_now.to_i}"
-        emp['legal_rep_signature_registered_at'] = timestamp_iso
-        emp['legal_rep_signature_registered_bogota'] = bogota_time
-        emp['legal_rep_signature_sha256'] = Digest::SHA256.hexdigest("REP_LEGAL_#{company_id}_#{timestamp_iso}_#{file_bytes.length}")
+        raw_str = sig_rep.to_s
+        if raw_str.start_with?('data:') || !raw_str.start_with?('/api/files/', '/uploads/')
+          is_svg = raw_str.include?('image/svg') || raw_str.include?('<svg')
+          stored_rep = if is_svg && !raw_str.start_with?('data:')
+                         STORAGE_ENGINE.store_file!(
+                           company_id: company_id,
+                           bytes: raw_str.b,
+                           filename: "sig_inst_rep_legal_#{company_id}.svg",
+                           mime_type: 'image/svg+xml',
+                           category: 'signature',
+                           module_name: 'institutional_signatures',
+                           replace_file_id: emp['legal_rep_signature_file_id'] || emp['legal_rep_signature_url'],
+                           base_prefix: base_prefix
+                         )
+                       else
+                         STORAGE_ENGINE.store_data_url!(
+                           company_id: company_id,
+                           data_url: raw_str,
+                           filename: "sig_inst_rep_legal_#{company_id}.#{is_svg ? 'svg' : 'webp'}",
+                           category: 'signature',
+                           module_name: 'institutional_signatures',
+                           replace_file_id: emp['legal_rep_signature_file_id'] || emp['legal_rep_signature_url'],
+                           base_prefix: base_prefix
+                         )
+                       end
+          emp['legal_rep_signature_file_id'] = stored_rep['id']
+          emp['legal_rep_signature_s3_key'] = stored_rep['id']
+          emp['legal_rep_signature_url'] = stored_rep['url']
+          emp['legal_rep_signature_registered_at'] = timestamp_iso
+          emp['legal_rep_signature_registered_bogota'] = bogota_time
+          emp['legal_rep_signature_sha256'] = stored_rep['sha256']
+        end
       end
 
       # 2. Procesar Firma Coordinador SST si viene nueva
@@ -4909,35 +5403,47 @@ mount_api(server, '/api/companies/institutional-signatures') do |req, res|
 
       sig_sst = payload['sst_coordinator_signature_data'] || payload['sst_coordinator_signature_base64'] || payload['sst_coordinator_signature']
       if sig_sst && !sig_sst.to_s.strip.empty?
-        raw_b64 = sig_sst.to_s
-        is_svg = raw_b64.include?('image/svg') || raw_b64.include?('<svg')
-        ext = is_svg ? 'svg' : 'png'
-        raw_b64_clean = raw_b64.include?(',') ? raw_b64.split(',', 2)[1] : raw_b64
-        file_bytes = is_svg && !raw_b64.include?(';base64,') ? raw_b64 : Base64.decode64(raw_b64_clean)
-        
-        filename = "sig_inst_coord_sst_#{company_id}.#{ext}"
-        file_path = File.join(UPLOADS_DIR, filename)
-        FileUtils.mkdir_p(UPLOADS_DIR)
-        File.open(file_path, 'wb') { |f| f.write(file_bytes) }
-        
-        emp['sst_coordinator_signature_s3_key'] = "tenants/#{company_id}/signatures/coord_sst.#{ext}"
-        emp['sst_coordinator_signature_url'] = "/uploads/#{filename}?v=#{timestamp_now.to_i}"
-        emp['sst_coordinator_signature_registered_at'] = timestamp_iso
-        emp['sst_coordinator_signature_registered_bogota'] = bogota_time
-        emp['sst_coordinator_signature_sha256'] = Digest::SHA256.hexdigest("COORD_SST_#{company_id}_#{timestamp_iso}_#{file_bytes.length}")
+        raw_str = sig_sst.to_s
+        if raw_str.start_with?('data:') || !raw_str.start_with?('/api/files/', '/uploads/')
+          is_svg = raw_str.include?('image/svg') || raw_str.include?('<svg')
+          stored_sst = if is_svg && !raw_str.start_with?('data:')
+                         STORAGE_ENGINE.store_file!(
+                           company_id: company_id,
+                           bytes: raw_str.b,
+                           filename: "sig_inst_coord_sst_#{company_id}.svg",
+                           mime_type: 'image/svg+xml',
+                           category: 'signature',
+                           module_name: 'institutional_signatures',
+                           replace_file_id: emp['sst_coordinator_signature_file_id'] || emp['sst_coordinator_signature_url'],
+                           base_prefix: base_prefix
+                         )
+                       else
+                         STORAGE_ENGINE.store_data_url!(
+                           company_id: company_id,
+                           data_url: raw_str,
+                           filename: "sig_inst_coord_sst_#{company_id}.#{is_svg ? 'svg' : 'webp'}",
+                           category: 'signature',
+                           module_name: 'institutional_signatures',
+                           replace_file_id: emp['sst_coordinator_signature_file_id'] || emp['sst_coordinator_signature_url'],
+                           base_prefix: base_prefix
+                         )
+                       end
+          emp['sst_coordinator_signature_file_id'] = stored_sst['id']
+          emp['sst_coordinator_signature_s3_key'] = stored_sst['id']
+          emp['sst_coordinator_signature_url'] = stored_sst['url']
+          emp['sst_coordinator_signature_registered_at'] = timestamp_iso
+          emp['sst_coordinator_signature_registered_bogota'] = bogota_time
+          emp['sst_coordinator_signature_sha256'] = stored_sst['sha256']
+        end
       end
 
-      # Sincronizar en db['empresas']
-      emp_idx = db['empresas'].find_index { |e| e['id'] == company_id }
-      if emp_idx
-        db['empresas'][emp_idx] = emp
+      # Sincronizar atómicamente en db['empresas']
+      with_db_write do |db_w|
+        emp_idx = (db_w['empresas'] || []).find_index { |e| e['id'] == company_id }
+        db_w['empresas'][emp_idx] = emp if emp_idx
       end
 
-      # Guardar base de datos
-      File.write(DB_FILE, JSON.pretty_generate(db))
-
-      # Auditoría Forense inmutable
-      audit_entry = {
+      append_audit!({
         timestamp: timestamp_iso,
         timestamp_bogota: bogota_time,
         action: 'UPDATE_INSTITUTIONAL_SIGNATURES',
@@ -4945,9 +5451,7 @@ mount_api(server, '/api/companies/institutional-signatures') do |req, res|
         legal_rep_name: emp['legal_rep_name'],
         sst_coordinator_name: emp['sst_coordinator_name'],
         sst_license: emp['sst_coordinator_sst_license']
-      }
-      audit_file = defined?(AUDIT_LOG_FILE) ? AUDIT_LOG_FILE : File.join(DATA_DIR, 'audit_log.jsonl')
-      File.open(audit_file, 'a') { |f| f.puts(audit_entry.to_json) } if File.exist?(File.dirname(audit_file))
+      })
 
       res.status = 200
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5044,7 +5548,7 @@ mount_api(server, '/api/documents/record-signed') do |req, res|
         'status' => 'FIRMADO_Y_SELLADO'
       }
 
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       res.status = 200
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5281,7 +5785,7 @@ mount_api(server, '/api/worker/upload-folder-document') do |req, res|
         end
       end
 
-      File.open(DB_FILE, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -5290,6 +5794,10 @@ mount_api(server, '/api/worker/upload-folder-document') do |req, res|
         message: 'Documento cargado exitosamente en el expediente laboral digital.',
         document: doc_record
       }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5328,12 +5836,16 @@ mount_api(server, '/api/worker/delete-folder-document') do |req, res|
         deleted_doc = db['employee_folder_documents'].find { |d| d['id'] == doc_id }
         db['employee_folder_documents'].reject! { |d| d['id'] == doc_id }
 
-        # Intentar eliminar físicamente de uploads si existe
+        # Eliminar físicamente usando STORAGE_ENGINE (conteo de referencias -> File.delete) o fallback legacy
         if deleted_doc
-          rel_s3 = deleted_doc['file_s3_key'] || (deleted_doc['file_url'] ? deleted_doc['file_url'].sub(%r{^/uploads/}, '') : nil)
-          if rel_s3 && !rel_s3.empty?
-            local_file = File.join(UPLOADS_DIR, rel_s3.gsub('..', ''))
-            FileUtils.rm_f(local_file) if File.exist?(local_file)
+          ref = deleted_doc['file_id'] || deleted_doc['file_url'] || deleted_doc['file_s3_key']
+          if ref && !ref.to_s.empty?
+            if ref.to_s.include?('/api/files/fil_') || ref.to_s.start_with?('fil_') || ref.to_s.start_with?('/uploads/')
+              STORAGE_ENGINE.release_file!(ref, company_id: deleted_doc['tenant_id'] || deleted_doc['companyId'], is_super_admin: true)
+            else
+              local_file = File.join(UPLOADS_DIR, ref.to_s.gsub('..', ''))
+              File.delete(local_file) if File.file?(local_file)
+            end
           end
 
           # También remover de evidencias si fue enlazado al SG-SST (1.1.3 o 3.1.4)
@@ -5345,7 +5857,7 @@ mount_api(server, '/api/worker/delete-folder-document') do |req, res|
           end
         end
 
-        File.open(DB_FILE, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
+        write_db_atomic!(db)
       end
 
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5434,12 +5946,14 @@ mount_api(server, '/api/worker/sign-tool-assignment') do |req, res|
         db['tools_assignments'] << asg
       end
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', assignment: asg }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5520,12 +6034,14 @@ mount_api(server, '/api/worker/submit-preoperational') do |req, res|
       db['tools_interventions_log'] ||= []
       db['tools_interventions_log'] << report_record
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', report: report_record }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5612,12 +6128,14 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
         'companyId' => tenant_id
       }
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', delivery: delivery_record }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5700,12 +6218,14 @@ mount_api(server, '/api/worker/report-hazard') do |req, res|
       db['reportesPeligro'] ||= []
       db['reportesPeligro'] << hazard_record
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', report: hazard_record, s3_key: photo_s3_key }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: val_err.message }.to_json
     rescue SecurityTenantIsolationError => sec_err
       res.status = 403
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -5912,9 +6432,7 @@ mount_api(server, '/api/epp/catalog') do |req, res|
           }
         end
         db['epp_dotacion_catalog'].concat(new_items)
-        tmp_file = "#{DB_FILE}.tmp"
-        File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-        File.rename(tmp_file, DB_FILE)
+        write_db_atomic!(db)
         tenant_items = new_items
       end
 
@@ -5937,9 +6455,7 @@ mount_api(server, '/api/epp/catalog') do |req, res|
       # Acción de eliminación de ítem del catálogo maestro
       if payload['action'] == 'delete' && item_id
         db['epp_dotacion_catalog'].reject! { |i| i['id'] == item_id }
-        tmp_file = "#{DB_FILE}.tmp"
-        File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-        File.rename(tmp_file, DB_FILE)
+        write_db_atomic!(db)
         res['Content-Type'] = 'application/json; charset=utf-8'
         res.body = { status: 'ok', deleted_id: item_id }.to_json
         next
@@ -5969,9 +6485,7 @@ mount_api(server, '/api/epp/catalog') do |req, res|
         db['epp_dotacion_catalog'] << record
       end
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', item: record }.to_json
@@ -6063,9 +6577,7 @@ mount_api(server, '/api/epp/matrix') do |req, res|
 
       db['job_position_epp_matrix'].concat(new_matrix_records)
 
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', matrix: new_matrix_records }.to_json
@@ -6281,9 +6793,7 @@ mount_api(server, '/api/epp/assign-delivery') do |req, res|
       db['epp_dotacion_delivery_items'].concat(delivery_items_records)
 
       # Respaldo atómico inmutable
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       # Log de auditoría SG-SST (Dec. 1072)
       audit_entry = {
@@ -6295,7 +6805,7 @@ mount_api(server, '/api/epp/assign-delivery') do |req, res|
         'items_count' => delivery_items_records.length,
         'status' => 'ASIGNADO_PENDIENTE_FIRMA'
       }
-      File.open(AUDIT_LOG_FILE, 'a:UTF-8') { |f| f.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', delivery: delivery_record, consecutive: consecutive }.to_json
@@ -6361,9 +6871,16 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
       # Hash criptográfico de integridad (Ley 527 de 1999)
       sha256_hash = Digest::SHA256.hexdigest("EPP_ACTA_#{tenant_id}_#{consecutive}_#{worker_id}_#{timestamp_iso}_#{png_data.length}")
 
-      filename = "sig_epp_acta_#{consecutive.gsub(/[^a-zA-Z0-9_-]/, '_')}_#{worker_id}_#{now.strftime('%Y%m%d_%H%M%S')}.png"
-      file_path = File.join(UPLOADS_DIR, filename)
-      File.open(file_path, 'wb') { |f| f.write(png_data) }
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+      stored_epp_sig = STORAGE_ENGINE.store_data_url!(
+        company_id: tenant_id,
+        data_url: sig_data,
+        filename: "sig_epp_acta_#{consecutive.gsub(/[^a-zA-Z0-9_-]/, '_')}_#{worker_id}.webp",
+        category: 'signature',
+        module_name: 'epp_deliveries',
+        base_prefix: base_prefix
+      )
+      sig_epp_url = stored_epp_sig['url']
 
       client_ip, forwarded_ip = extract_client_ip(req)
       user_agent = req['user-agent'] || ''
@@ -6372,11 +6889,12 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
       delivery['status'] = 'FIRMADO_ENTREGADO'
       delivery['worker_signed_at'] = timestamp_iso
       delivery['bogota_signed_at'] = bogota_signed
-      delivery['worker_signature_base64_or_s3'] = "/uploads/#{filename}"
+      delivery['worker_signature_file_id'] = stored_epp_sig['id']
+      delivery['worker_signature_base64_or_s3'] = sig_epp_url
       delivery['worker_ip_address'] = client_ip
       delivery['worker_user_agent'] = user_agent
       delivery['cryptographic_hash_sha256'] = sha256_hash
-      delivery['pdf_s3_key'] = "doctorpyme-storage/tenants/#{tenant_id}/epp-deliveries/#{consecutive}.pdf"
+      delivery['pdf_s3_key'] = stored_epp_sig['id']
       delivery['updated_at'] = timestamp_iso
 
       # Registrar en employee_document_signatures para retención legal 20 años
@@ -6391,7 +6909,7 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
         'document_id' => delivery_id,
         'document_code' => consecutive,
         'document_title' => "Acta Oficial de Entrega de EPP y Dotación Legal #{consecutive}",
-        'signature_image_file' => "/uploads/#{filename}",
+        'signature_image_file' => sig_epp_url,
         'signature_sha256' => sha256_hash,
         'signed_at' => timestamp_iso,
         'bogota_timestamp' => bogota_signed,
@@ -6401,7 +6919,6 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
       }
 
       # Inyección Automática como Evidencia Activa en Resolución 0312 - Numeral 4.2.6
-      # ("Entrega de los Elementos de Protección Personal – EPP y capacitación en uso adecuado")
       evidencia_id = "evid-#{tenant_id}-4.2.6-#{consecutive}"
       db['evidencias'].reject! { |e| e['id'] == evidencia_id }
       db['evidencias'] << {
@@ -6409,9 +6926,10 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
         'companyId' => tenant_id,
         'numeral' => '4.2.6',
         'nombre' => "#{consecutive} - Acta Firmada Entrega EPP y Dotación Legal",
-        'tipo' => 'application/pdf',
-        'tamanio' => 245000,
-        'url' => "/uploads/#{filename}",
+        'tipo' => stored_epp_sig['mime_type'],
+        'tamanio' => stored_epp_sig['disk_bytes'],
+        'url' => sig_epp_url,
+        'file_id' => stored_epp_sig['id'],
         'pdf_s3_key' => delivery['pdf_s3_key'],
         'delivery_id' => delivery_id,
         'delivery_consecutive' => consecutive,
@@ -6431,9 +6949,7 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
       end
 
       # Guardado atómico inmutable
-      tmp_file = "#{DB_FILE}.tmp"
-      File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)) }
-      File.rename(tmp_file, DB_FILE)
+      write_db_atomic!(db)
 
       # Log de Auditoría
       audit_entry = {
@@ -6447,7 +6963,7 @@ mount_api(server, '/api/worker/sign-epp-delivery') do |req, res|
         'client_ip' => client_ip,
         'numeral_0312_linked' => '4.2.6'
       }
-      File.open(AUDIT_LOG_FILE, 'a:UTF-8') { |f| f.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { 
@@ -6490,18 +7006,45 @@ mount_api(server, '/api/budget') do |req, res|
     begin
       payload = JSON.parse(req.body) rescue {}
       item = payload['item'] || payload
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      db['budget_items'] ||= []
-      idx = db['budget_items'].find_index { |b| b['id'] == item['id'] }
-      if idx
-        db['budget_items'][idx] = item
-      else
-        item['id'] ||= "bg-#{Time.now.to_i}"
-        db['budget_items'] << item
+      cid = item['empresaId'] || item['tenant_id'] || item['companyId'] || 'emp-1790438946268'
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+      old_fact_ref = nil
+
+      # Extraer factura si llegó como Base64 -> STORAGE_ENGINE (cero Base64 en database.json)
+      if item['facturaUrl'].to_s.start_with?('data:')
+        rec = STORAGE_ENGINE.store_data_url!(
+          company_id: cid,
+          data_url: item['facturaUrl'],
+          filename: item['facturaNombre'] || 'factura.pdf',
+          category: 'evidence',
+          module_name: 'budget',
+          base_prefix: base_prefix
+        )
+        item['facturaUrl'] = rec['url']
+        item['facturaFileId'] = rec['id']
+        item['facturaSha256'] = rec['sha256']
       end
-      File.write(DB_FILE, JSON.pretty_generate(db))
+
+      with_db_write do |db|
+        db['budget_items'] ||= []
+        idx = db['budget_items'].find_index { |b| b['id'] == item['id'] }
+        if idx
+          prev_url = db['budget_items'][idx]['facturaFileId'] || db['budget_items'][idx]['facturaUrl']
+          old_fact_ref = prev_url if prev_url && prev_url != (item['facturaFileId'] || item['facturaUrl'])
+          db['budget_items'][idx] = item
+        else
+          item['id'] ||= "bg-#{Time.now.to_i}"
+          db['budget_items'] << item
+        end
+      end
+      STORAGE_ENGINE.release_file!(old_fact_ref, company_id: cid, is_super_admin: true) if old_fact_ref
+
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', item: item }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { error: val_err.message }.to_json
     rescue => err
       res.status = 500
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -6510,9 +7053,18 @@ mount_api(server, '/api/budget') do |req, res|
   elsif req.request_method == 'DELETE'
     item_id = req.query['id']
     if item_id
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      db['budget_items'] = (db['budget_items'] || []).reject { |b| b['id'] == item_id }
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      removed_items = []
+      with_db_write do |db|
+        db['budget_items'] = (db['budget_items'] || []).reject do |b|
+          if b['id'] == item_id
+            removed_items << b
+            true
+          else
+            false
+          end
+        end
+      end
+      removed_items.each { |b| STORAGE_ENGINE.release_references_in_object!(b, is_super_admin: true) }
     end
     res['Content-Type'] = 'application/json; charset=utf-8'
     res.body = { status: 'ok', message: 'Rubro eliminado' }.to_json
@@ -6595,7 +7147,7 @@ mount_api(server, '/api/copasst-ccl/committee') do |req, res|
         db['sst_committees'] << committee
       end
 
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', committee: committee }.to_json
@@ -6643,7 +7195,7 @@ mount_api(server, '/api/copasst-ccl/members') do |req, res|
         end
       end
 
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', members: saved_members }.to_json
@@ -6657,7 +7209,7 @@ mount_api(server, '/api/copasst-ccl/members') do |req, res|
     if member_id
       db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
       db['sst_committee_members'] = (db['sst_committee_members'] || []).reject { |m| m['id'] == member_id }
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
     end
     res['Content-Type'] = 'application/json; charset=utf-8'
     res.body = { status: 'ok', message: 'Miembro retirado' }.to_json
@@ -6698,7 +7250,7 @@ mount_api(server, '/api/copasst-ccl/meetings') do |req, res|
         db['sst_committee_meetings'] << meeting
       end
 
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', meeting: meeting }.to_json
@@ -6741,7 +7293,7 @@ mount_api(server, '/api/copasst-ccl/tasks') do |req, res|
         db['sst_committee_tasks'] << task
       end
 
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = { status: 'ok', task: task }.to_json
@@ -6755,7 +7307,7 @@ mount_api(server, '/api/copasst-ccl/tasks') do |req, res|
     if task_id
       db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
       db['sst_committee_tasks'] = (db['sst_committee_tasks'] || []).reject { |t| t['id'] == task_id }
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
     end
     res['Content-Type'] = 'application/json; charset=utf-8'
     res.body = { status: 'ok', message: 'Tarea eliminada' }.to_json
@@ -6786,32 +7338,38 @@ mount_api(server, '/api/worker/convivencia-report') do |req, res|
       next_num = existing_cases.size + 1
       radicado = "CASO-CCL-#{year}-#{sprintf('%04d', next_num)}"
 
-      upload_dir = File.join(UPLOADS_DIR, 'tenants', clean_tenant, 'convivencia')
-      FileUtils.mkdir_p(upload_dir)
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
 
-      # Almacenar soporte de evidencia si se envía base64
+      # Almacenar soporte de evidencia optimizado y deduplicado en STORAGE_ENGINE
       evidences_list = []
       if payload['evidence_base64'] && payload['evidence_base64'].to_s.start_with?('data:')
-        header, b64 = payload['evidence_base64'].split(',', 2)
-        ext = 'png'
-        ext = 'jpg' if header.include?('jpeg')
-        ext = 'pdf' if header.include?('pdf')
-        ev_filename = "evidencia_#{radicado}_#{Time.now.to_i}.#{ext}"
-        ev_path = File.join(upload_dir, ev_filename)
-        File.open(ev_path, 'wb') { |f| f.write(Base64.decode64(b64)) }
-        evidences_list << "/uploads/tenants/#{clean_tenant}/convivencia/#{ev_filename}"
+        ev_rec = STORAGE_ENGINE.store_data_url!(
+          company_id: clean_tenant,
+          data_url: payload['evidence_base64'],
+          filename: "evidencia_#{radicado}.bin",
+          category: 'evidence',
+          module_name: 'ccl_convivencia',
+          base_prefix: base_prefix
+        )
+        evidences_list << ev_rec['url']
       elsif payload['evidence_attachments'].is_a?(Array)
         evidences_list = payload['evidence_attachments']
       end
 
-      # Almacenar firma digital del trabajador
+      # Almacenar firma digital del trabajador optimizada
       sig_url = nil
       if payload['reporter_signature_data'] && payload['reporter_signature_data'].to_s.start_with?('data:')
-        _, b64_sig = payload['reporter_signature_data'].split(',', 2)
-        sig_filename = "firma_trabajador_#{radicado}.png"
-        sig_path = File.join(upload_dir, sig_filename)
-        File.open(sig_path, 'wb') { |f| f.write(Base64.decode64(b64_sig)) }
-        sig_url = "/uploads/tenants/#{clean_tenant}/convivencia/#{sig_filename}"
+        sig_rec = STORAGE_ENGINE.store_data_url!(
+          company_id: clean_tenant,
+          data_url: payload['reporter_signature_data'],
+          filename: "firma_trabajador_#{radicado}.webp",
+          category: 'signature',
+          module_name: 'ccl_convivencia',
+          base_prefix: base_prefix
+        )
+        sig_url = sig_rec['url']
+      elsif payload['reporter_signature_data'].to_s.start_with?('/api/files/', '/uploads/')
+        sig_url = payload['reporter_signature_data']
       end
 
       bogota_time = Time.now.getlocal('-05:00').strftime('%Y-%m-%d %H:%M:%S (UTC-5)')
@@ -6840,7 +7398,7 @@ mount_api(server, '/api/worker/convivencia-report') do |req, res|
       }
 
       db['ccl_convivencia_reports'].unshift(new_report)
-      File.write(DB_FILE, JSON.pretty_generate(db))
+      write_db_atomic!(db)
 
       # Auditoría inmutable de radicación confidencial
       client_ip = '127.0.0.1'
@@ -6856,7 +7414,7 @@ mount_api(server, '/api/worker/convivencia-report') do |req, res|
         'incident_type' => new_report['incident_type'],
         'client_ip' => client_ip
       }
-      File.open(AUDIT_FILE, 'a:UTF-8') { |f| f.puts(audit_entry.to_json) } rescue nil
+      append_audit!(audit_entry)
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
@@ -6899,7 +7457,7 @@ mount_api(server, '/api/copasst-ccl/case-status') do |req, res|
         rep['ccl_meeting_id'] = meeting_id if meeting_id
         rep['updated_at'] = Time.now.iso8601
 
-        File.write(DB_FILE, JSON.pretty_generate(db))
+        write_db_atomic!(db)
 
         res['Content-Type'] = 'application/json; charset=utf-8'
         res.body = { status: 'ok', report: rep }.to_json
@@ -6936,62 +7494,74 @@ mount_api(server, '/api/copasst-ccl/save-pdf') do |req, res|
       pdf_base64 = payload['pdf_base64']
       numeral_0312 = payload['numeral_0312'] # e.g. "1.1.6", "1.1.7", "1.1.8"
 
-      upload_dir = File.join(UPLOADS_DIR, 'tenants', clean_tenant, 'copasst-ccl')
-      FileUtils.mkdir_p(upload_dir)
-
-      clean_filename = "#{doc_type}_#{consecutive.gsub(/[^a-zA-Z0-9_-]/, '_')}_#{Time.now.to_i}.pdf"
-      file_path = File.join(upload_dir, clean_filename)
-      file_url = "/uploads/tenants/#{clean_tenant}/copasst-ccl/#{clean_filename}"
-
+      base_prefix = req.path.start_with?('/sst/') ? '/sst' : ''
+      clean_filename = "#{doc_type}_#{consecutive.gsub(/[^a-zA-Z0-9_-]/, '_')}.pdf"
+      file_url = nil
       sha256 = ''
+      stored_pdf = nil
+
       if pdf_base64 && pdf_base64.to_s.start_with?('data:')
-        _, b64 = pdf_base64.split(',', 2)
-        binary = Base64.decode64(b64)
-        sha256 = Digest::SHA256.hexdigest(binary)
-        File.open(file_path, 'wb') { |f| f.write(binary) }
+        stored_pdf = STORAGE_ENGINE.store_data_url!(
+          company_id: clean_tenant,
+          data_url: pdf_base64,
+          filename: clean_filename,
+          mime_type: 'application/pdf',
+          category: 'evidence',
+          module_name: 'copasst_ccl',
+          base_prefix: base_prefix
+        )
+        file_url = stored_pdf['url']
+        sha256 = stored_pdf['sha256']
       else
+        file_url = "/uploads/tenants/#{clean_tenant}/copasst-ccl/#{clean_filename}"
         sha256 = Digest::SHA256.hexdigest(file_url)
       end
 
-      # Conexión con Estándares Mínimos (Resolución 0312 de 2019)
-      db = File.exist?(DB_FILE) ? JSON.parse(File.read(DB_FILE)) : {}
-      if numeral_0312 && tenant_id
-        current_year = Time.now.year.to_s
-        db['evaluaciones'] ||= {}
-        db['evaluaciones'][tenant_id] ||= {}
-        db['evaluaciones'][tenant_id][current_year] ||= {}
+      # Conexión atómica con Estándares Mínimos (Resolución 0312 de 2019)
+      with_db_write do |db|
+        if numeral_0312 && tenant_id
+          current_year = Time.now.year.to_s
+          db['evaluaciones'] ||= {}
+          db['evaluaciones'][tenant_id] ||= {}
+          db['evaluaciones'][tenant_id][current_year] ||= {}
 
-        db['evaluaciones'][tenant_id][current_year][numeral_0312] = {
-          'estado' => 'CUMPLE',
-          'justificacion' => "Soportado oficialmente con #{doc_name} debidamente firmado y radicado bajo Ley 527/1999.",
-          'linkGuia' => file_url,
-          'archivoAdjunto' => {
-            'nombre' => doc_name,
-            'url' => file_url,
-            'tipo' => 'application/pdf',
-            'fechaCargue' => Time.now.iso8601,
-            'sha256' => sha256
-          },
-          'fuentes' => [
-            {
-              'id' => "f-cop-#{Time.now.to_i}",
+          db['evaluaciones'][tenant_id][current_year][numeral_0312] = {
+            'estado' => 'CUMPLE',
+            'justificacion' => "Soportado oficialmente con #{doc_name} debidamente firmado y radicado bajo Ley 527/1999.",
+            'linkGuia' => file_url,
+            'archivoAdjunto' => {
+              'file_id' => stored_pdf ? stored_pdf['id'] : nil,
+              'nombre' => doc_name,
               'url' => file_url,
-              'titulo' => "📄 #{doc_name}"
-            }
-          ]
-        }
+              'tipo' => 'application/pdf',
+              'tamanio' => stored_pdf ? stored_pdf['disk_bytes'] : nil,
+              'fechaCargue' => Time.now.iso8601,
+              'sha256' => sha256
+            },
+            'fuentes' => [
+              {
+                'id' => "f-cop-#{Time.now.to_i}",
+                'url' => file_url,
+                'titulo' => "📄 #{doc_name}"
+              }
+            ]
+          }
+        end
       end
-
-      File.write(DB_FILE, JSON.pretty_generate(db))
 
       res['Content-Type'] = 'application/json; charset=utf-8'
       res.body = {
         status: 'ok',
         url: file_url,
+        file: stored_pdf,
         sha256: sha256,
         doc_name: doc_name,
         numeral_0312: numeral_0312
       }.to_json
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      res.status = 400
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { error: val_err.message }.to_json
     rescue => err
       res.status = 500
       res['Content-Type'] = 'application/json; charset=utf-8'
@@ -7009,9 +7579,10 @@ trap 'TERM' do server.shutdown end
 puts "\n"
 puts "================================================================="
 puts "🚀 PLATAFORMA DE GESTIÓN SG-SST DOCTOR PYME EN EJECUCIÓN"
-puts "   Persistencia Física en Disco Duro: data/database.json"
-puts "   Motor de Backups Automáticos: backups/"
-puts "   Trazabilidad Legal: data/audit_log.jsonl (Decreto 1072)"
+puts "   Persistencia Física Atómica: #{DB_FILE}"
+puts "   Almacenamiento Deduplicado SHA-256: #{STORAGE_DIR}"
+puts "   Motor de Backups Comprimidos (.json.gz): #{BACKUPS_DIR}"
+puts "   Trazabilidad Legal: #{AUDIT_FILE} (Decreto 1072)"
 puts "================================================================="
 puts "🌐 Servidor local activo en: http://localhost:#{port}"
 puts "👉 Abre tu navegador en la dirección anterior."

@@ -5,6 +5,7 @@
 // =============================================================================
 import { store } from '../store.js';
 import { auth } from '../auth.js';
+import { validateFileClient, optimizeImageClient, readFileAsDataUrl, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const MONTHS_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -115,13 +116,21 @@ async function apiFetch(tenantId, subpath, opts = {}) {
   return data;
 }
 
-function readFileAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
-    reader.readAsDataURL(file);
-  });
+async function readFileAsBase64(file) {
+  const meta = await validateFileClient(file);
+  if (meta.isImage || meta.isSvg) {
+    try {
+      const opt = await optimizeImageClient(file, 'evidence');
+      showOptimizationFeedback({
+        ok: true,
+        feedback_text: `Optimizado cliente: ${Math.round(opt.originalBytes / 1024)} KB → ${Math.round(opt.compressedBytes / 1024)} KB (-${Math.round(opt.savingsPct)}%)`
+      });
+      return opt.dataUrl;
+    } catch {
+      return readFileAsDataUrl(file);
+    }
+  }
+  return readFileAsDataUrl(file);
 }
 
 function getActiveYear() {

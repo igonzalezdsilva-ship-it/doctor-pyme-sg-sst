@@ -137,8 +137,7 @@ function ensureModalExists() {
   const handleUpload = async (file) => {
     if (!file || !visorState.companyId || !visorState.tipo) return;
     try {
-      const dataUrl = await leerArchivoDataUrl(file);
-      const res = await evidenceDB.guardarDiagramaEmpresa(visorState.companyId, visorState.tipo, dataUrl, {
+      const res = await evidenceDB.guardarDiagramaEmpresa(visorState.companyId, visorState.tipo, file, {
         nombre: file.name,
         tamanio: file.size,
         tipo: file.type

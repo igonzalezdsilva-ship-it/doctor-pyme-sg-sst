@@ -7,6 +7,7 @@
 import { store } from '../store.js';
 import { generarTemarioCapacitacion, generarCuestionarioCapacitacion } from '../services/geminiService.js';
 import { imprimirRegistroCapacitacionDOC10, imprimirEvaluacionCapacitacionDOC16 } from '../services/trainingReports.js';
+import { uploadOptimizedFile, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
 let pestanaActivaTraining = 'cursos'; // 'cursos' | 'evaluaciones'
 
@@ -720,10 +721,17 @@ function abrirModalCrearEditarCapacitacion(capExistente = null) {
           </div>
 
           <div>
-            <label class="block text-[11px] font-bold text-slate-700 mb-1">
-              Enlace / Embebido de Video (YouTube / Vimeo / Drive / MP4):
-            </label>
-            <input type="url" id="input-cap-video-url" placeholder="https://www.youtube.com/watch?v=... o archivo mp4" class="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 font-mono" value="${capExistente?.videoUrl || (esCap1 ? 'https://www.youtube.com/watch?v=kYJdZl21o5M' : '')}">
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-[11px] font-bold text-slate-700">
+                Enlace / Video de Formación (YouTube / Vimeo / MP4 optimizado):
+              </label>
+              <label class="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[10px] font-bold cursor-pointer">
+                ⬆️ Subir Video (MP4/MOV ≤ 50 MB)
+                <input type="file" id="input-cap-video-file" accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v" class="hidden">
+              </label>
+            </div>
+            <input type="text" id="input-cap-video-url" placeholder="https://www.youtube.com/watch?v=... o sube un video directo" class="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 font-mono" value="${capExistente?.videoUrl || (esCap1 ? 'https://www.youtube.com/watch?v=kYJdZl21o5M' : '')}">
+            <span id="cap-video-upload-status" class="text-[10px] text-slate-500 mt-1 block">Los videos subidos se transcodifican automáticamente a MP4 H.264 720p (+faststart).</span>
           </div>
         </div>
 
@@ -743,6 +751,29 @@ function abrirModalCrearEditarCapacitacion(capExistente = null) {
 
   document.getElementById('btn-cerrar-modal-cap').onclick = () => modal.remove();
   document.getElementById('btn-cancelar-nueva-cap').onclick = () => modal.remove();
+
+  document.getElementById('input-cap-video-file')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const statusEl = document.getElementById('cap-video-upload-status');
+    const urlInput = document.getElementById('input-cap-video-url');
+    if (statusEl) statusEl.textContent = `Optimizando y transcodificando "${file.name}" a H.264 720p…`;
+    try {
+      const empId = store.getEmpresaActivaId() || 'emp-1790438946268';
+      const uploaded = await uploadOptimizedFile(file, {
+        companyId: empId,
+        category: 'video',
+        moduleName: 'training_video',
+        replaceFileId: urlInput?.value || '',
+        showFeedback: true,
+        feedbackContainer: statusEl
+      });
+      if (urlInput) urlInput.value = uploaded.url;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+      showOptimizationFeedback({ ok: false, error: err.message });
+    }
+  });
 
   document.getElementById('form-guardar-capacitacion').onsubmit = (e) => {
     e.preventDefault();

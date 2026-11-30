@@ -700,26 +700,26 @@ window.mostrarDiagnosticoAlmacenamiento = function() {
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div class="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl">
               <div class="flex items-center gap-1.5 text-indigo-900 font-bold text-xs mb-1">
-                <span class="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse"></span> Disco Físico (Mac)
+                <span id="diag-disk-dot" class="w-2.5 h-2.5 rounded-full bg-indigo-600 animate-pulse"></span> Disco Persistente
               </div>
-              <p class="text-[11px] text-slate-700 font-semibold truncate" title="data/database.json">data/database.json</p>
-              <p class="text-[10px] text-indigo-700 mt-0.5 font-bold">100% Blindado en Disco</p>
+              <p id="diag-disk-path" class="text-[11px] text-slate-700 font-semibold truncate" title="data/database.json">/app/data (Verificando…)</p>
+              <p id="diag-disk-free" class="text-[10px] text-indigo-700 mt-0.5 font-bold">Escritura atómica fsync</p>
             </div>
 
             <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
               <div class="flex items-center gap-1.5 text-emerald-800 font-bold text-xs mb-1">
-                <span class="w-2 h-2 rounded-full bg-emerald-600"></span> LocalStorage (Caché)
+                <span class="w-2 h-2 rounded-full bg-emerald-600"></span> Optimización Media
               </div>
-              <p class="text-[11px] text-slate-600 font-medium">Uso: <strong>${diag.sizeKB} KB</strong></p>
-              <p class="text-[10px] text-emerald-700 mt-0.5">Sincronización instantánea</p>
+              <p id="diag-storage-used" class="text-[11px] text-slate-600 font-medium">Consultando…</p>
+              <p id="diag-storage-saved" class="text-[10px] text-emerald-700 mt-0.5">WebP · PDF · GZIP-9 · SHA-256</p>
             </div>
 
             <div class="p-3 bg-blue-50 border border-blue-200 rounded-xl">
               <div class="flex items-center gap-1.5 text-blue-800 font-bold text-xs mb-1">
-                <span class="w-2 h-2 rounded-full bg-blue-600"></span> IndexedDB (Espejo)
+                <span class="w-2 h-2 rounded-full bg-blue-600"></span> Caché + IndexedDB
               </div>
-              <p class="text-[11px] text-slate-600 font-medium">Capacidad: <strong>>500 MB</strong></p>
-              <p class="text-[10px] text-blue-700 mt-0.5">Instantánea offline</p>
+              <p class="text-[11px] text-slate-600 font-medium">Local: <strong>${diag.sizeKB} KB</strong></p>
+              <p class="text-[10px] text-blue-700 mt-0.5">Respaldo instantáneo offline</p>
             </div>
           </div>
 
@@ -757,7 +757,7 @@ window.mostrarDiagnosticoAlmacenamiento = function() {
               </span>
               <div class="flex gap-1.5">
                 <button onclick="window.cargarListaBackups()" class="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold rounded-lg transition cursor-pointer">
-                  Ver Backups (.json)
+                  Ver Backups (.json.gz)
                 </button>
                 <button onclick="window.cargarListaAuditoria()" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold rounded-lg transition cursor-pointer">
                   Libro Trazabilidad
@@ -809,6 +809,44 @@ window.mostrarDiagnosticoAlmacenamiento = function() {
   `;
 
   document.body.insertAdjacentHTML('beforeend', modalHtml);
+
+  // Hidratar en vivo con /api/health y /api/storage/metrics de la empresa activa
+  (async () => {
+    try {
+      const fmtB = (b) => {
+        const n = Number(b || 0);
+        if (n < 1024) return `${n} B`;
+        if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+        return `${(n / 1024 / 1024).toFixed(2)} MB`;
+      };
+      const apiPrefix = window.location.pathname.startsWith('/sst') ? '/sst' : '';
+      const headers = window.auth?.getAuthHeaders ? window.auth.getAuthHeaders() : {};
+      const cidQuery = empresa?.id ? `?company_id=${encodeURIComponent(empresa.id)}` : '';
+      const [hResp, mResp] = await Promise.all([
+        fetch(`${apiPrefix}/api/health`, { headers }),
+        fetch(`${apiPrefix}/api/storage/metrics${cidQuery}`, { headers })
+      ]);
+      if (hResp.ok) {
+        const h = await hResp.json();
+        const pEl = document.getElementById('diag-disk-path');
+        const fEl = document.getElementById('diag-disk-free');
+        const dEl = document.getElementById('diag-disk-dot');
+        if (pEl) pEl.textContent = `${h.data_dir || '/app/data'} · BD ${fmtB(h.database?.bytes)}`;
+        if (fEl) fEl.textContent = h.disk?.writable
+          ? `Escribible · ${h.disk?.free_bytes ? `${fmtB(h.disk.free_bytes)} libres` : 'OK'} · ${h.backups?.count || 0} backups .gz`
+          : 'Alerta: disco sin permiso de escritura';
+        if (dEl) dEl.className = `w-2.5 h-2.5 rounded-full ${h.disk?.writable ? 'bg-emerald-600' : 'bg-rose-600'}`;
+      }
+      if (mResp.ok) {
+        const m = await mResp.json();
+        const g = m.global || {};
+        const uEl = document.getElementById('diag-storage-used');
+        const sEl = document.getElementById('diag-storage-saved');
+        if (uEl) uEl.innerHTML = `Real: <strong>${fmtB(g.real_disk_bytes)}</strong> (${g.files_count || 0} archivos)`;
+        if (sEl) sEl.textContent = `Ahorrado: ${fmtB(g.total_saved_bytes)} (-${g.savings_pct || 0}%) · ${g.deduplicated_files_count || 0} dedup`;
+      }
+    } catch { /* modo offline */ }
+  })();
 };
 
 window.restaurarDesdeBoveda = function(vaultId) {

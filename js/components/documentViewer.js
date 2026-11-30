@@ -286,10 +286,23 @@ export function abrirVisorDocumento(doc) {
 
   const esPDF = tipoMime.includes('pdf') || nombreLower.endsWith('.pdf');
   const esImagen = tipoMime.includes('image') || nombreLower.match(/\.(png|jpe?g|webp|svg|gif|bmp|ico)$/i);
+  const esVideo = tipoMime.startsWith('video/') || nombreLower.match(/\.(mp4|mov|webm|m4v|avi|mkv)$/i);
   const esTexto = tipoMime.includes('text') || nombreLower.match(/\.(txt|csv|json|md|log|xml|html|htm)$/i);
 
   // Renderizar visor específico según tipo de archivo
-  if (esPDF) {
+  if (esVideo) {
+    iconoEl.textContent = '🎬';
+    badgeTipoEl.textContent = 'VIDEO';
+    badgeTipoEl.className = 'text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30';
+    contenidoEl.innerHTML = `
+      <div class="w-full h-full flex items-center justify-center bg-black p-4">
+        <video controls playsinline preload="metadata" class="max-w-full max-h-full rounded-xl shadow-2xl">
+          <source src="${activeBlobUrl}" type="${tipoMime || 'video/mp4'}">
+          Tu navegador no soporta la reproducción de video HTML5.
+        </video>
+      </div>
+    `;
+  } else if (esPDF) {
     iconoEl.textContent = '📕';
     badgeTipoEl.textContent = 'PDF';
     badgeTipoEl.className = 'text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/30';

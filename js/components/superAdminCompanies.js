@@ -6,6 +6,12 @@
 import { auth } from '../auth.js';
 import { store } from '../store.js';
 import {
+  validateFileClient,
+  optimizeImageClient,
+  showOptimizationFeedback,
+  formatBytes
+} from '../services/fileOptimizer.js';
+import {
   saasFetch,
   invalidateAccessCache,
   loadEffectiveAccess,
@@ -91,13 +97,14 @@ function clonePlanModules(plans, planId) {
   });
 }
 
-function readLogoAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('No se pudo leer el logotipo.'));
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.readAsDataURL(file);
+async function readLogoAsDataUrl(file) {
+  await validateFileClient(file);
+  const opt = await optimizeImageClient(file, 'logo');
+  showOptimizationFeedback({
+    ok: true,
+    feedback_text: `Logo optimizado: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
   });
+  return opt.dataUrl;
 }
 
 // Renderizador reutilizable de la Matriz de Acordeones de Feature Flags
@@ -707,6 +714,23 @@ function renderView(container, data) {
 
         <div id="sa-table-mount"></div>
       </section>
+
+      <!-- PANEL GLOBAL Y POR EMPRESA DE MÉTRICAS DE ALMACENAMIENTO Y DEDUPLICACIÓN -->
+      <section class="ma-panel" id="sa-storage-metrics-panel" style="margin-top:1.25rem;">
+        <div class="ma-panel-head">
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            <h2>Almacenamiento optimizado y deduplicación SHA-256</h2>
+            <span id="sa-storage-disk-badge" class="ma-badge neutral">Cargando…</span>
+          </div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button type="button" id="sa-btn-refresh-storage" class="ma-btn-secondary saas-btn-sm">Actualizar métricas</button>
+            <button type="button" id="sa-btn-audit-orphans" class="ma-btn-secondary saas-btn-sm">Auditar huérfanos</button>
+          </div>
+        </div>
+        <div id="sa-storage-metrics-body" style="padding:1rem;">
+          <div class="ma-hint">Consultando uso real de disco, ahorro por compresión y blobs deduplicados…</div>
+        </div>
+      </section>
     </div>
   `;
 
@@ -867,4 +891,112 @@ function renderView(container, data) {
   });
 
   drawTable();
+
+  // Cargar métricas globales y por empresa de almacenamiento (/api/storage/metrics)
+  const storageBody = container.querySelector('#sa-storage-metrics-body');
+  const diskBadge = container.querySelector('#sa-storage-disk-badge');
+
+  async function loadStorageMetrics() {
+    if (!storageBody) return;
+    try {
+      const apiPrefix = window.location.pathname.startsWith('/sst') ? '/sst' : '';
+      const headers = auth.getAuthHeaders ? auth.getAuthHeaders() : {};
+      const resp = await fetch(`${apiPrefix}/api/storage/metrics`, { headers });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudieron consultar métricas.');
+
+      const g = data.global || {};
+      const d = data.disk || {};
+      if (diskBadge) {
+        diskBadge.className = `ma-badge ${d.writable ? 'ok' : 'danger'}`;
+        diskBadge.textContent = d.writable
+          ? `${d.free_bytes ? `${formatBytes(d.free_bytes)} libres` : 'Disco escribible'}`
+          : 'Disco sin escritura';
+      }
+
+      storageBody.innerHTML = `
+        <div class="ma-kpi-grid" style="margin-bottom:1rem;">
+          <div class="ma-kpi">
+            <div class="ma-kpi-label">Espacio usado real (Storage)</div>
+            <div class="ma-kpi-value tabular-nums">${formatBytes(g.real_disk_bytes)}</div>
+            <div class="ma-kpi-sub">${g.unique_blobs_count || 0} blobs físicos · ${g.files_count || 0} referencias</div>
+          </div>
+          <div class="ma-kpi">
+            <div class="ma-kpi-label">Espacio ahorrado total</div>
+            <div class="ma-kpi-value tabular-nums" style="color:var(--ok-fg);">${formatBytes(g.total_saved_bytes)}</div>
+            <div class="ma-kpi-sub">-${g.savings_pct || 0}% sobre ${formatBytes(g.original_bytes)} originales</div>
+          </div>
+          <div class="ma-kpi">
+            <div class="ma-kpi-label">Deduplicación SHA-256</div>
+            <div class="ma-kpi-value tabular-nums">${g.deduplicated_files_count || 0}</div>
+            <div class="ma-kpi-sub">${formatBytes(g.dedup_saved_bytes)} ahorrados sin duplicar en disco</div>
+          </div>
+          <div class="ma-kpi">
+            <div class="ma-kpi-label">BD + Respaldos (.json.gz)</div>
+            <div class="ma-kpi-value tabular-nums">${formatBytes(g.database_json_bytes)}</div>
+            <div class="ma-kpi-sub">${g.backups_count || 0} backups (${formatBytes(g.backups_bytes)}) · ${g.legacy_uploads_count || 0} legacy</div>
+          </div>
+        </div>
+        ${Array.isArray(data.companies) && data.companies.length > 0 ? `
+          <div class="ma-table-wrap">
+            <table class="ma-table">
+              <thead>
+                <tr>
+                  <th>Empresa</th>
+                  <th style="text-align:right;">Archivos</th>
+                  <th style="text-align:right;">Original</th>
+                  <th style="text-align:right;">Disco real</th>
+                  <th style="text-align:right;">Ahorro</th>
+                  <th style="text-align:right;">Deduplicados</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${data.companies.map((co) => `
+                  <tr>
+                    <td><strong>${esc(co.company_name || co.company_id)}</strong></td>
+                    <td style="text-align:right;" class="tabular-nums">${co.files_count || 0}</td>
+                    <td style="text-align:right;" class="tabular-nums">${formatBytes(co.original_bytes)}</td>
+                    <td style="text-align:right;" class="tabular-nums"><strong>${formatBytes(co.real_disk_bytes)}</strong></td>
+                    <td style="text-align:right; color:var(--ok-fg); font-weight:600;" class="tabular-nums">-${co.savings_pct || 0}% (${formatBytes(co.total_saved_bytes)})</td>
+                    <td style="text-align:right;" class="tabular-nums">${co.deduplicated_files_count || 0}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : '<div class="ma-hint">Aún no hay archivos optimizados registrados por empresa.</div>'}
+      `;
+    } catch (err) {
+      storageBody.innerHTML = `<div class="ma-hint" style="color:var(--danger-fg);">${esc(err.message)}</div>`;
+    }
+  }
+
+  container.querySelector('#sa-btn-refresh-storage')?.addEventListener('click', loadStorageMetrics);
+  container.querySelector('#sa-btn-audit-orphans')?.addEventListener('click', async () => {
+    try {
+      const apiPrefix = window.location.pathname.startsWith('/sst') ? '/sst' : '';
+      const headers = auth.getAuthHeaders ? auth.getAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' };
+      const r1 = await fetch(`${apiPrefix}/api/storage/cleanup-orphans`, {
+        method: 'POST', headers, body: JSON.stringify({ dry_run: true })
+      });
+      const d1 = await r1.json();
+      const totalOrphans = (d1.orphan_file_ids?.length || 0) + (d1.orphan_blobs_count || 0) + (d1.orphan_disk_files?.length || 0);
+      if (totalOrphans === 0) {
+        notify('Auditoría limpia: 0 archivos huérfanos detectados en el disco persistente.');
+        return;
+      }
+      if (window.confirm(`Se detectaron ${totalOrphans} archivo(s)/blob(s) huérfanos recuperables (${formatBytes(d1.reclaimable_or_freed_bytes)}). ¿Deseas liberarlos físicamente ahora?`)) {
+        const r2 = await fetch(`${apiPrefix}/api/storage/cleanup-orphans`, {
+          method: 'POST', headers, body: JSON.stringify({ dry_run: false })
+        });
+        const d2 = await r2.json();
+        notify(`Limpieza completada: ${formatBytes(d2.reclaimable_or_freed_bytes)} liberados.`);
+        loadStorageMetrics();
+      }
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  });
+
+  loadStorageMetrics();
 }

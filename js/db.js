@@ -1,7 +1,8 @@
 // =============================================================================
-// GESTOR DE ALMACENAMIENTO DE EVIDENCIAS EN INDEXEDDB (DOCTOR PYME)
-// Alta resiliencia con soporte de fallback para garantizar 0 fallos de almacenamiento
+// GESTOR DE ALMACENAMIENTO DE EVIDENCIAS EN INDEXEDDB + /api/files (DOCTOR PYME)
+// Optimizado: sube archivos comprimidos y deduplicados SHA-256 sin Base64 en DB
 // =============================================================================
+import { uploadOptimizedFile, optimizeImageClient, readFileAsDataUrl, extractFileIdFromUrl } from './services/fileOptimizer.js';
 
 const DB_NAME = 'DoctorPyme_SG_SST_Files';
 const DB_VERSION = 2; // Actualizado para soportar índices y migración automática
@@ -87,73 +88,104 @@ class EvidenceDB {
   // --- EVIDENCIAS DE ESTÁNDARES MÍNIMOS (RES. 0312) ---
   async guardarArchivo(companyId, numeral, file) {
     await this.init();
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = async () => {
-        const evidencia = {
-          id: `evid-${companyId}-${numeral}-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-          companyId,
-          numeral,
-          nombre: file.name,
-          tamanio: file.size,
-          tipo: file.type,
-          dataUrl: reader.result,
-          fechaCargue: new Date().toISOString()
-        };
+    const anioActivo = (appStoreRef && typeof appStoreRef.getAnioActivo === 'function')
+      ? String(appStoreRef.getAnioActivo())
+      : String(new Date().getFullYear());
 
-        // Guardar físicamente en el servidor Mac si hay conexión
-        if (typeof fetch !== 'undefined') {
-          try {
-            const apiPath = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst')) ? '/sst/api/upload_evidence' : '/api/upload_evidence';
-            const uploadResp = await fetch(apiPath, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                companyId,
-                numeral,
-                nombre: file.name,
-                tamanio: file.size,
-                tipo: file.type,
-                dataUrl: reader.result
-              })
-            });
-            if (uploadResp.ok) {
-              const resJson = await uploadResp.json();
-              if (resJson && resJson.evidencia) {
-                evidencia.url = resJson.evidencia.url;
-                if (appStoreRef && appStoreRef.data) {
-                  appStoreRef.data.evidencias = appStoreRef.data.evidencias || [];
-                  appStoreRef.data.evidencias.push(resJson.evidencia);
-                }
-              }
+    // 1. Subir primero al pipeline central optimizado + deduplicado (/api/files)
+    let uploadedFile = null;
+    if (typeof fetch !== 'undefined') {
+      uploadedFile = await uploadOptimizedFile(file, {
+        companyId,
+        category: 'evidence',
+        moduleName: `evidencias_${numeral}`,
+        showFeedback: true
+      });
+    }
+
+    let evidencia = {
+      id: `evid-${companyId}-${numeral}-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+      file_id: uploadedFile ? uploadedFile.id : null,
+      companyId,
+      numeral,
+      anio: anioActivo,
+      nombre: file.name,
+      tamanio: uploadedFile ? (uploadedFile.optimized_bytes || uploadedFile.disk_bytes || file.size) : file.size,
+      original_bytes: uploadedFile ? uploadedFile.original_bytes_total : file.size,
+      optimized_bytes: uploadedFile ? uploadedFile.disk_bytes : file.size,
+      savings_pct: uploadedFile ? uploadedFile.savings_pct_total : 0,
+      deduplicated: uploadedFile ? uploadedFile.deduplicated : false,
+      sha256: uploadedFile ? uploadedFile.sha256 : null,
+      tipo: (uploadedFile && uploadedFile.mime_type) || file.type || 'application/octet-stream',
+      url: uploadedFile ? uploadedFile.url : '',
+      dataUrl: uploadedFile ? uploadedFile.url : '',
+      fechaCargue: new Date().toISOString()
+    };
+
+    // 2. Registrar metadatos ligeros en /api/upload_evidence (SIN Base64)
+    if (typeof fetch !== 'undefined' && uploadedFile) {
+      try {
+        const apiPath = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst'))
+          ? '/sst/api/upload_evidence'
+          : '/api/upload_evidence';
+        const authHeaders = (typeof window !== 'undefined' && window.auth?.getAuthHeaders)
+          ? window.auth.getAuthHeaders({ 'Content-Type': 'application/json', 'X-Tenant-Id': companyId })
+          : { 'Content-Type': 'application/json', 'X-Tenant-Id': companyId };
+        const uploadResp = await fetch(apiPath, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            companyId,
+            numeral,
+            anio: anioActivo,
+            nombre: file.name,
+            tamanio: evidencia.tamanio,
+            tipo: evidencia.tipo,
+            file_id: uploadedFile.id,
+            url: uploadedFile.url,
+            original_bytes: uploadedFile.original_bytes_total,
+            optimized_bytes: uploadedFile.optimized_bytes,
+            disk_bytes: uploadedFile.disk_bytes,
+            savings_pct: uploadedFile.savings_pct_total,
+            deduplicated: uploadedFile.deduplicated,
+            sha256: uploadedFile.sha256
+          })
+        });
+        if (uploadResp.ok) {
+          const resJson = await uploadResp.json();
+          if (resJson && resJson.evidencia) {
+            evidencia = { ...evidencia, ...resJson.evidencia };
+            if (appStoreRef && appStoreRef.data) {
+              appStoreRef.data.evidencias = appStoreRef.data.evidencias || [];
+              appStoreRef.data.evidencias.push(resJson.evidencia);
             }
-          } catch (e) {
-            console.warn("Evidencia preservada localmente en IndexedDB:", e);
           }
         }
+      } catch (e) {
+        console.warn("Metadatos de evidencia sincronizados localmente:", e);
+      }
+    } else if (!uploadedFile) {
+      // Fallback puramente offline si no existe fetch
+      evidencia.dataUrl = await readFileAsDataUrl(file);
+    }
 
-        if (this.db) {
-          try {
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
-            const store = transaction.objectStore(STORE_NAME);
-            const req = store.add(evidencia);
-            req.onsuccess = () => resolve(evidencia);
-            req.onerror = () => {
-              this.guardarEnFallback(evidencia);
-              resolve(evidencia);
-            };
-          } catch {
-            this.guardarEnFallback(evidencia);
-            resolve(evidencia);
-          }
-        } else {
-          this.guardarEnFallback(evidencia);
-          resolve(evidencia);
-        }
-      };
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(file);
-    });
+    if (this.db) {
+      try {
+        await new Promise((resolve) => {
+          const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+          const storeObj = transaction.objectStore(STORE_NAME);
+          const req = storeObj.put(evidencia);
+          req.onsuccess = () => resolve(true);
+          req.onerror = () => resolve(false);
+        });
+      } catch {
+        this.guardarEnFallback(evidencia);
+      }
+    } else {
+      this.guardarEnFallback(evidencia);
+    }
+
+    return evidencia;
   }
 
   // Alias para retrocompatibilidad
@@ -313,65 +345,101 @@ class EvidenceDB {
 
   // --- DIAGRAMAS: MAPA DE PROCESOS Y ORGANIGRAMA ---
   async guardarDiagramaEmpresa(companyId, tipo, fileOrData, metadata = {}) {
-    // tipo: 'mapa_procesos' o 'organigrama'
-    let dataUrl = '';
-    let nombre = metadata.nombre || `${tipo}.png`;
+    let nombre = metadata.nombre || `${tipo}.webp`;
     let tamanio = metadata.tamanio || 0;
-    let mimeType = metadata.tipo || 'image/png';
+    let mimeType = metadata.tipo || 'image/webp';
+    let urlFinal = '';
+    let fileMeta = null;
 
-    if (typeof fileOrData === 'string') {
-      dataUrl = fileOrData;
-    } else if (fileOrData instanceof Blob || (fileOrData && fileOrData.size !== undefined)) {
-      nombre = fileOrData.name || nombre;
-      tamanio = fileOrData.size || tamanio;
-      mimeType = fileOrData.type || mimeType;
-      dataUrl = await leerArchivoDataUrl(fileOrData);
+    const existingDiag = appStoreRef && appStoreRef.getDiagrama ? appStoreRef.getDiagrama(companyId, tipo) : null;
+    const prevFileRef = existingDiag ? (existingDiag.file_id || extractFileIdFromUrl(existingDiag.url)) : '';
+
+    if (typeof fileOrData === 'string' && !fileOrData.startsWith('data:')) {
+      urlFinal = fileOrData;
+    } else if (typeof fetch !== 'undefined') {
+      fileMeta = await uploadOptimizedFile(fileOrData, {
+        companyId,
+        category: 'diagram',
+        moduleName: `diagrama_${tipo}`,
+        filename: (fileOrData && fileOrData.name) || nombre,
+        replaceFileId: prevFileRef,
+        showFeedback: true
+      });
+      urlFinal = fileMeta.url;
+      nombre = (fileOrData && fileOrData.name) || fileMeta.original_name || nombre;
+      tamanio = fileMeta.optimized_bytes || fileMeta.disk_bytes || tamanio;
+      mimeType = fileMeta.mime_type || mimeType;
     } else {
-      throw new Error("Formato de imagen no válido para lectura.");
+      const opt = await optimizeImageClient(fileOrData, 'diagram');
+      urlFinal = opt.dataUrl;
+      tamanio = opt.compressedBytes;
+      mimeType = opt.mime;
     }
 
     const id = `diag-${companyId}-${tipo}`;
     const diagrama = {
-      id: id,
+      id,
+      file_id: fileMeta ? fileMeta.id : null,
       companyId,
       numeral: `__DIAGRAMA_${tipo.toUpperCase()}__`,
       tipoDiagrama: tipo,
       nombre,
       tamanio,
+      original_bytes: fileMeta ? fileMeta.original_bytes_total : tamanio,
+      optimized_bytes: fileMeta ? fileMeta.disk_bytes : tamanio,
+      savings_pct: fileMeta ? fileMeta.savings_pct_total : 0,
+      sha256: fileMeta ? fileMeta.sha256 : null,
       tipo: mimeType,
-      dataUrl,
-      url: dataUrl,
+      dataUrl: urlFinal,
+      url: urlFinal,
       esOficial: true,
       fechaCargue: new Date().toISOString()
     };
 
-    // 1. Guardar en Store central (sincronizado)
+    // 1. Guardar en Store central (sincronizado, solo referencia ligera)
     if (appStoreRef && appStoreRef.saveDiagrama) {
       appStoreRef.saveDiagrama(companyId, tipo, diagrama);
     }
 
-    // 2. Guardar físicamente en servidor (data/uploads/ y data/database.json)
-    if (typeof fetch !== 'undefined') {
-      const apiPath = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst')) ? '/sst/api/upload_diagram' : '/api/upload_diagram';
-      fetch(apiPath, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          companyId,
-          tipo,
-          nombre,
-          tamanio,
-          tipoMime: mimeType,
-          dataUrl
-        })
-      }).then(res => res.json()).then(resJson => {
+    // 2. Registrar metadatos en servidor (/api/upload_diagram SIN Base64)
+    if (typeof fetch !== 'undefined' && fileMeta) {
+      const apiPath = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst'))
+        ? '/sst/api/upload_diagram'
+        : '/api/upload_diagram';
+      const authHeaders = (typeof window !== 'undefined' && window.auth?.getAuthHeaders)
+        ? window.auth.getAuthHeaders({ 'Content-Type': 'application/json', 'X-Tenant-Id': companyId })
+        : { 'Content-Type': 'application/json', 'X-Tenant-Id': companyId };
+      try {
+        const res = await fetch(apiPath, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            companyId,
+            tipo,
+            nombre,
+            tamanio,
+            tipoMime: mimeType,
+            file_id: fileMeta.id,
+            url: fileMeta.url,
+            original_bytes: fileMeta.original_bytes_total,
+            optimized_bytes: fileMeta.optimized_bytes,
+            disk_bytes: fileMeta.disk_bytes,
+            savings_pct: fileMeta.savings_pct_total,
+            deduplicated: fileMeta.deduplicated,
+            sha256: fileMeta.sha256
+          })
+        });
+        const resJson = await res.json().catch(() => ({}));
         if (resJson && resJson.diagrama) {
           diagrama.url = resJson.diagrama.url;
+          diagrama.dataUrl = resJson.diagrama.url;
         }
-      }).catch(e => console.warn("Diagrama preservado localmente:", e));
+      } catch (e) {
+        console.warn("Diagrama preservado localmente:", e);
+      }
     }
 
-    // 3. Guardar en almacenamiento de respaldo (localStorage)
+    // 3. Guardar referencia ligera en respaldo (localStorage)
     this.guardarEnFallback(diagrama);
 
     // 4. Persistir en IndexedDB de manera atómica
@@ -381,13 +449,13 @@ class EvidenceDB {
         await new Promise((resolve) => {
           try {
             const transaction = this.db.transaction([STORE_NAME], 'readwrite');
-            const store = transaction.objectStore(STORE_NAME);
-            const putReq = store.put(diagrama);
+            const storeObj = transaction.objectStore(STORE_NAME);
+            const putReq = storeObj.put(diagrama);
             putReq.onsuccess = () => resolve(true);
             putReq.onerror = () => resolve(false);
             transaction.onerror = () => resolve(false);
             transaction.onabort = () => resolve(false);
-          } catch (err) {
+          } catch {
             resolve(false);
           }
         });

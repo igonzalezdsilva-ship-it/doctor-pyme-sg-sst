@@ -7,6 +7,7 @@ import { auth } from '../auth.js';
 import { determinarGrupoEstandares } from '../standards.js';
 import { evidenceDB, leerArchivoDataUrl } from '../db.js';
 import { comprimirImagen } from '../services/compressionService.js';
+import { uploadOptimizedFile, optimizeImageClient, optimizeSignatureCanvas, validateFileClient, showOptimizationFeedback } from '../services/fileOptimizer.js';
 import { abrirModalPoliticasReglamentosEmpresa } from './companyPoliciesModal.js';
 
 let filtroBusqueda = '';
@@ -1262,31 +1263,28 @@ export function renderCompanies() {
       fileLogoSeleccionado = file;
       quitarLogoFlag = false;
       try {
-        let dataUrl = '';
-        if (file.type === 'image/svg+xml') {
-          dataUrl = await leerArchivoDataUrl(file);
-        } else {
-          const comp = await comprimirImagen(file, { maxWidth: 600, maxHeight: 600, calidad: 0.85 });
-          dataUrl = comp.dataUrl;
-        }
-        dataUrlLogo = dataUrl;
-        previewLogoImg.src = dataUrl;
+        await validateFileClient(file);
+        const editCid = document.getElementById('emp-id')?.value || store.getEmpresaActivaId() || 'emp-1790438946268';
+        const prevLogo = editCid ? (store.getEmpresa(editCid)?.logoUrl || '') : '';
+        badgeLogo.innerText = 'Optimizando…';
+        const uploaded = await uploadOptimizedFile(file, {
+          companyId: editCid,
+          category: 'logo',
+          moduleName: 'companies_logo',
+          replaceFileId: prevLogo,
+          showFeedback: true
+        });
+        dataUrlLogo = uploaded.url;
+        previewLogoImg.src = uploaded.url;
         previewLogoContainer.classList.remove('hidden');
-        badgeLogo.innerText = 'Nuevo logo';
+        badgeLogo.innerText = uploaded.deduplicated ? 'Logo deduplicado' : `Logo WebP (-${Math.round(uploaded.savings_pct_total || 0)}%)`;
         badgeLogo.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800';
         textoDropLogo.innerText = 'Cambiar logotipo seleccionado';
       } catch (err) {
-        console.error("Error al procesar logotipo con compresión:", err);
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          dataUrlLogo = ev.target.result;
-          previewLogoImg.src = ev.target.result;
-          previewLogoContainer.classList.remove('hidden');
-          badgeLogo.innerText = 'Nuevo logo';
-          badgeLogo.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800';
-          textoDropLogo.innerText = 'Cambiar logotipo seleccionado';
-        };
-        reader.readAsDataURL(file);
+        console.error("Error al procesar logotipo:", err);
+        showOptimizationFeedback({ ok: false, error: err.message });
+        badgeLogo.innerText = 'Error al subir';
+        badgeLogo.className = 'text-[10px] px-2 py-0.5 rounded font-bold bg-rose-100 text-rose-800';
       }
     }
   });
@@ -2554,36 +2552,40 @@ Salud, Seguridad y Ambiente • Colombia`;
       if (prev) prev.src = sstCoord.signature_url || '';
     });
 
-    document.getElementById('file-inst-rep-sig')?.addEventListener('change', (e) => {
+    document.getElementById('file-inst-rep-sig')?.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (re) => {
-        fileRepData = re.target.result;
-        padRep?.clear(); // Limpiar canvas si se seleccionó archivo PNG
+      try {
+        await validateFileClient(file);
+        const opt = await optimizeImageClient(file, 'signature');
+        fileRepData = opt.dataUrl;
+        padRep?.clear();
         const prev = document.getElementById('preview-inst-rep-img');
         if (prev) {
           prev.src = fileRepData;
           prev.style.display = 'block';
         }
-      };
-      reader.readAsDataURL(file);
+      } catch (err) {
+        showOptimizationFeedback({ ok: false, error: err.message });
+      }
     });
 
-    document.getElementById('file-inst-sst-sig')?.addEventListener('change', (e) => {
+    document.getElementById('file-inst-sst-sig')?.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (re) => {
-        fileSstData = re.target.result;
-        padSst?.clear(); // Limpiar canvas si se seleccionó archivo PNG
+      try {
+        await validateFileClient(file);
+        const opt = await optimizeImageClient(file, 'signature');
+        fileSstData = opt.dataUrl;
+        padSst?.clear();
         const prev = document.getElementById('preview-inst-sst-img');
         if (prev) {
           prev.src = fileSstData;
           prev.style.display = 'block';
         }
-      };
-      reader.readAsDataURL(file);
+      } catch (err) {
+        showOptimizationFeedback({ ok: false, error: err.message });
+      }
     });
 
     document.getElementById('btn-guardar-firmas-inst')?.addEventListener('click', async () => {
@@ -2602,8 +2604,8 @@ Salud, Seguridad y Ambiente • Colombia`;
         const sstId = document.getElementById('modal-inst-sst-id')?.value.trim();
         const sstLic = document.getElementById('modal-inst-sst-license')?.value.trim();
 
-        let repSigData = fileRepData || (padRep && !padRep.isEmpty() ? padRep.getDataUrl() : null);
-        let sstSigData = fileSstData || (padSst && !padSst.isEmpty() ? padSst.getDataUrl() : null);
+        let repSigData = fileRepData || (padRep && !padRep.isEmpty() ? ((await optimizeSignatureCanvas(padRep.getDataUrl(), 800))?.dataUrl || padRep.getDataUrl()) : null);
+        let sstSigData = fileSstData || (padSst && !padSst.isEmpty() ? ((await optimizeSignatureCanvas(padSst.getDataUrl(), 800))?.dataUrl || padSst.getDataUrl()) : null);
 
         const payload = {
           company_id: targetCid,

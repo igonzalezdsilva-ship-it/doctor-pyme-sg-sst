@@ -7,6 +7,7 @@
 import { store } from '../store.js';
 import { ESTANDARES_RES_0312 } from '../data.js';
 import { abrirVisorDocumento } from './documentViewer.js';
+import { validateFileClient, readFileAsDataUrl, showOptimizationFeedback, formatBytes } from '../services/fileOptimizer.js';
 
 let filtroCicloRepo = 'TODOS';
 let busquedaRepo = '';
@@ -316,13 +317,12 @@ win.repoBuscar = function(texto) {
 win.repoSubirArchivo = async function(numeral, files) {
   if (!files || files.length === 0) return;
   const file = files[0];
-
-  const reader = new FileReader();
-  reader.onload = async () => {
-    const dataUrl = reader.result;
+  try {
+    await validateFileClient(file);
+    const dataUrl = await readFileAsDataUrl(file);
     const est = ESTANDARES_RES_0312.find(e => e.numeral === numeral);
 
-    await store.saveMasterTemplate({
+    const saved = await store.saveMasterTemplate({
       standard_numeral: numeral,
       standard_name: est ? est.criterio : `Estándar ${numeral}`,
       ciclo: est ? est.ciclo : '',
@@ -336,9 +336,20 @@ win.repoSubirArchivo = async function(numeral, files) {
       has_file: true
     });
 
+    if (saved && saved.file) {
+      const f = saved.file;
+      showOptimizationFeedback({
+        ok: true,
+        feedback_text: f.deduplicated
+          ? 'Deduplicado SHA-256 · 0 B adicionales'
+          : `Plantilla optimizada: ${formatBytes(f.original_bytes)} → ${formatBytes(f.disk_bytes)} (-${Math.round(f.savings_pct || 0)}%)`
+      });
+    }
     renderMasterRepository();
-  };
-  reader.readAsDataURL(file);
+  } catch (err) {
+    showOptimizationFeedback({ ok: false, error: err.message });
+    alert('Error cargando plantilla: ' + err.message);
+  }
 };
 
 win.repoEliminarArchivo = async function(numeral) {

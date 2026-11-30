@@ -4,6 +4,7 @@
 // Normatividad: Res. 0312 de 2019 (Estándar 2.4.1) & Dec. 1072 de 2015 Art. 2.2.4.6.24
 // =============================================================================
 import { store } from '../store.js';
+import { uploadOptimizedFile, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
 const MESES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -515,27 +516,38 @@ window.abrirModalCierreMantenimiento = function(mantId) {
 
   document.body.appendChild(modal);
 
-  // Control de carga de fotos
-  const setupPhotoPreview = (inputId, previewId) => {
+  // Control de carga optimizada de fotos (WebP -> /api/files, cero Base64 en database.json)
+  const uploadedPhotos = { antes: '', durante: '', despues: '' };
+  const setupPhotoPreview = (inputId, previewId, slotKey) => {
     const input = document.getElementById(inputId);
     const preview = document.getElementById(previewId);
     if (input && preview) {
-      input.onchange = (e) => {
+      input.onchange = async (e) => {
         const file = e.target.files && e.target.files[0];
-        if (file) {
-          const reader = new FileReader();
-          reader.onload = (ev) => {
-            preview.innerHTML = `<img src="${ev.target.result}" class="w-full h-full object-cover">`;
-          };
-          reader.readAsDataURL(file);
+        if (!file) return;
+        preview.innerHTML = `<div class="text-[10px] text-indigo-600 font-bold p-2 text-center">Optimizando…</div>`;
+        try {
+          const empId = store.getEmpresaActivaId() || 'emp-1790438946268';
+          const up = await uploadOptimizedFile(file, {
+            companyId: empId,
+            category: 'photo',
+            moduleName: `maintenance_${slotKey}`,
+            replaceFileId: uploadedPhotos[slotKey] || '',
+            showFeedback: true
+          });
+          uploadedPhotos[slotKey] = up.url;
+          preview.innerHTML = `<img src="${up.url}" class="w-full h-full object-cover" title="${up.feedback_text}">`;
+        } catch (err) {
+          preview.innerHTML = `<div class="text-[10px] text-rose-600 font-bold p-2 text-center">Error</div>`;
+          showOptimizationFeedback({ ok: false, error: err.message });
         }
       };
     }
   };
 
-  setupPhotoPreview('input-foto-antes', 'preview-foto-antes');
-  setupPhotoPreview('input-foto-durante', 'preview-foto-durante');
-  setupPhotoPreview('input-foto-despues', 'preview-foto-despues');
+  setupPhotoPreview('input-foto-antes', 'preview-foto-antes', 'antes');
+  setupPhotoPreview('input-foto-durante', 'preview-foto-durante', 'durante');
+  setupPhotoPreview('input-foto-despues', 'preview-foto-despues', 'despues');
 
   // Submit y Generación del Acta de Conformidad
   document.getElementById('form-cierre-mtto').onsubmit = (e) => {
@@ -559,9 +571,9 @@ window.abrirModalCierreMantenimiento = function(mantId) {
       pts_signed: true,
       technicians: [{ nombre: techName, identificacion: techId, rol: 'Técnico Ejecutor' }],
       photos: {
-        antes: document.querySelector('#preview-foto-antes img')?.src || '',
-        durante: document.querySelector('#preview-foto-durante img')?.src || '',
-        despues: document.querySelector('#preview-foto-despues img')?.src || ''
+        antes: uploadedPhotos.antes || document.querySelector('#preview-foto-antes img')?.getAttribute('src') || '',
+        durante: uploadedPhotos.durante || document.querySelector('#preview-foto-durante img')?.getAttribute('src') || '',
+        despues: uploadedPhotos.despues || document.querySelector('#preview-foto-despues img')?.getAttribute('src') || ''
       },
       technical_report: {
         antes: descAntes,

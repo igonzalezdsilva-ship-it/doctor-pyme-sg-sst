@@ -13,7 +13,7 @@ require 'base64'
 require 'fileutils'
 
 module SaasAdminAPI
-  SAAS_MUTEX = Mutex.new
+  SAAS_MUTEX = defined?(DoctorPyme::Persistence::DB_MUTEX) ? DoctorPyme::Persistence::DB_MUTEX : Mutex.new
 
   SAAS_KEYS = %w[
     saas_plans
@@ -370,9 +370,13 @@ module SaasAdminAPI
       ensure_saas_collections!(db)
       result = yield(db)
       db['updatedAt'] = now_bogota
-      tmp_file = "#{DB_FILE}.tmp.#{Process.pid}.#{Thread.current.object_id}"
-      File.write(tmp_file, JSON.pretty_generate(db))
-      File.rename(tmp_file, DB_FILE)
+      if defined?(DoctorPyme::Persistence)
+        DoctorPyme::Persistence.write_db_atomic!(DB_FILE, db, already_locked: true)
+      else
+        tmp_file = "#{DB_FILE}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+        File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)); f.flush; f.fsync }
+        File.rename(tmp_file, DB_FILE)
+      end
       result
     end
   end
@@ -562,8 +566,19 @@ module SaasAdminAPI
     }
   end
 
-  def self.save_company_logo_if_data_url(logo_val, company_id)
-    return logo_val unless logo_val.to_s.start_with?('data:image/')
+  def self.save_company_logo_if_data_url(logo_val, company_id, replace_url: nil)
+    return logo_val unless logo_val.to_s.start_with?('data:')
+    if defined?(STORAGE_ENGINE)
+      rec = STORAGE_ENGINE.store_data_url!(
+        company_id: company_id,
+        data_url: logo_val.to_s,
+        filename: "logo_#{company_id}.webp",
+        category: 'logo',
+        module_name: 'saas_admin_companies',
+        replace_file_id: replace_url
+      )
+      return rec['url']
+    end
     begin
       header, b64 = logo_val.to_s.split(',', 2)
       return logo_val unless b64
@@ -843,7 +858,13 @@ module SaasAdminAPI
           emp['ciudad'] = payload['city'].to_s.strip if payload.key?('city')
           emp['sector'] = payload['sector'].to_s.strip if payload.key?('sector')
           if payload.key?('logo_url')
-            emp['logoUrl'] = save_company_logo_if_data_url(payload['logo_url'], cid).to_s
+            old_logo = emp['logoUrl'] || emp['logo_url']
+            new_logo = save_company_logo_if_data_url(payload['logo_url'], cid, replace_url: old_logo).to_s
+            if new_logo.empty? && old_logo && !old_logo.to_s.empty? && defined?(STORAGE_ENGINE)
+              STORAGE_ENGINE.release_file!(old_logo, company_id: cid)
+            end
+            emp['logoUrl'] = new_logo
+            emp['logo_url'] = new_logo
           end
 
           if payload.key?('status')

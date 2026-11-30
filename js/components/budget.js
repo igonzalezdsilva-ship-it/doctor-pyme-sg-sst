@@ -4,6 +4,7 @@
 // Normatividad: Res. 0312 de 2019 (Estándar 1.1.2) & Dec. 1072 de 2015 Art. 2.2.4.6.17
 // =============================================================================
 import { store } from '../store.js';
+import { uploadOptimizedFile, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
 const CATEGORIAS_PRESUPUESTO = [
   { id: 'capacitacion', nombre: '1. Capacitación, Inducción & Entrenamiento SST', color: 'purple' },
@@ -473,30 +474,50 @@ window.abrirModalCargarFacturaPresupuesto = function(itemId) {
 
   const fileInput = document.getElementById('fact-file');
   const fileNameDisplay = document.getElementById('fact-file-name');
-  let selectedBase64 = item.facturaUrl || null;
+  let selectedFileUrl = item.facturaUrl || null;
+  let selectedFileId = item.facturaFileId || null;
   let selectedFileName = item.facturaNombre || null;
+  let uploadInProgress = false;
 
-  fileInput.addEventListener('change', (e) => {
+  fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
-    if (file) {
+    if (!file) return;
+    uploadInProgress = true;
+    fileNameDisplay.textContent = `Optimizando y subiendo "${file.name}"…`;
+    try {
+      const empId = item.empresaId || store.getEmpresaActivaId() || 'emp-1790438946268';
+      const uploaded = await uploadOptimizedFile(file, {
+        companyId: empId,
+        category: 'evidence',
+        moduleName: 'budget',
+        replaceFileId: selectedFileId || selectedFileUrl || '',
+        showFeedback: true
+      });
+      selectedFileUrl = uploaded.url;
+      selectedFileId = uploaded.id;
       selectedFileName = file.name;
-      fileNameDisplay.textContent = `Archivo seleccionado: ${file.name}`;
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        selectedBase64 = evt.target.result;
-      };
-      reader.readAsDataURL(file);
+      fileNameDisplay.textContent = `✓ ${file.name} · ${uploaded.feedback_text}`;
+    } catch (err) {
+      fileNameDisplay.textContent = `Error: ${err.message}`;
+      showOptimizationFeedback({ ok: false, error: err.message });
+    } finally {
+      uploadInProgress = false;
     }
   });
 
   document.getElementById('form-factura-presupuesto').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (uploadInProgress) {
+      alert('Espera un segundo mientras termina la optimización del soporte de factura.');
+      return;
+    }
     item.valorEjecutado = Number(document.getElementById('fact-monto').value) || 0;
     item.facturaNumero = document.getElementById('fact-numero').value.trim();
     item.proveedor = document.getElementById('fact-proveedor').value.trim();
     item.fechaEjecucion = document.getElementById('fact-fecha').value;
-    if (selectedBase64) {
-      item.facturaUrl = selectedBase64;
+    if (selectedFileUrl) {
+      item.facturaUrl = selectedFileUrl;
+      if (selectedFileId) item.facturaFileId = selectedFileId;
       item.facturaNombre = selectedFileName;
     }
     item.updatedAt = new Date().toISOString();

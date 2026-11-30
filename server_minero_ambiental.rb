@@ -245,7 +245,7 @@ module MineroAmbientalAPI
     { waste_name: 'Residuos de pintura', respel_code: 'Y12 - Residuos de tintas, colorantes, pigmentos, pinturas y lacas', default_unit_label: 'Canecas' }
   ].freeze
 
-  MINERO_MUTEX = Mutex.new
+  MINERO_MUTEX = defined?(DoctorPyme::Persistence::DB_MUTEX) ? DoctorPyme::Persistence::DB_MUTEX : Mutex.new
   @@demo_store = {}
   @@demo_files = {}
 
@@ -623,14 +623,18 @@ module MineroAmbientalAPI
       ensure_mining_collections(db)
       result = yield(db)
       db['updatedAt'] = now_bogota
-      tmp_file = "#{DB_FILE}.tmp.#{Process.pid}.#{Thread.current.object_id}"
-      File.write(tmp_file, JSON.pretty_generate(db))
-      File.rename(tmp_file, DB_FILE)
+      if defined?(DoctorPyme::Persistence)
+        DoctorPyme::Persistence.write_db_atomic!(DB_FILE, db, already_locked: true)
+      else
+        tmp_file = "#{DB_FILE}.tmp.#{Process.pid}.#{Thread.current.object_id}"
+        File.open(tmp_file, 'w:UTF-8') { |f| f.write(JSON.pretty_generate(db)); f.flush; f.fsync }
+        File.rename(tmp_file, DB_FILE)
+      end
       result
     end
   end
 
-  def self.save_uploaded_file(is_demo, tenant_id, year, month, subdir, file_name, base64_or_raw, is_base64 = true)
+  def self.save_uploaded_file(is_demo, tenant_id, year, month, subdir, file_name, base64_or_raw, is_base64 = true, replace_ref: nil)
     safe_tenant = tenant_id.to_s.gsub(/[^a-zA-Z0-9_-]/, '')
     safe_subdir = subdir.to_s.gsub(/[^a-zA-Z0-9_-]/, '').downcase
     clean_name = File.basename(file_name.to_s).gsub(/[^a-zA-Z0-9._-]/, '_')
@@ -646,8 +650,23 @@ module MineroAmbientalAPI
             end
 
     if is_demo
+      # Validar seguridad igualmente en demo
+      DoctorPyme::MediaOptimizer.inspect_and_validate!(bytes, filename: clean_name) if defined?(DoctorPyme::MediaOptimizer)
       @@demo_files[rel_key] = bytes
       return rel_key
+    end
+
+    if defined?(STORAGE_ENGINE)
+      cat = safe_subdir.include?('compensacion') ? 'photo' : 'evidence'
+      rec = STORAGE_ENGINE.store_file!(
+        company_id: tenant_id,
+        bytes: bytes,
+        filename: clean_name,
+        category: cat,
+        module_name: "minero_#{safe_subdir}",
+        replace_file_id: replace_ref
+      )
+      return rec['url']
     end
 
     full_path = File.join(UPLOADS_DIR, rel_key)
@@ -656,13 +675,34 @@ module MineroAmbientalAPI
     rel_key
   end
 
-  def self.read_uploaded_file(is_demo, rel_key)
+  def self.read_uploaded_file(is_demo, rel_key, tenant_id: nil)
     return nil if rel_key.to_s.empty? || rel_key.to_s.include?('..')
     return @@demo_files[rel_key] if is_demo
+    if defined?(STORAGE_ENGINE) && (rel_key.to_s.include?('/api/files/fil_') || rel_key.to_s.start_with?('fil_'))
+      fetched = STORAGE_ENGINE.fetch_file_for_tenant(rel_key, requested_company_id: tenant_id)
+      return nil unless fetched && fetched[:ok]
+      return STORAGE_ENGINE.read_decompressed_bytes(fetched[:abs_path], fetched[:gzipped])
+    end
     full_path = File.expand_path(File.join(UPLOADS_DIR, rel_key))
     uploads_root = File.expand_path(UPLOADS_DIR)
     return nil unless full_path.start_with?(uploads_root + '/')
     File.exist?(full_path) ? File.binread(full_path) : nil
+  end
+
+  def self.release_uploaded_file(is_demo, rel_key, tenant_id)
+    return if is_demo || rel_key.to_s.strip.empty?
+    if defined?(STORAGE_ENGINE)
+      if rel_key.to_s.include?('/api/files/fil_') || rel_key.to_s.start_with?('fil_')
+        STORAGE_ENGINE.release_file!(rel_key, company_id: tenant_id)
+        return
+      end
+    end
+    # Archivo legacy en uploads/
+    full_path = File.expand_path(File.join(UPLOADS_DIR, rel_key.to_s))
+    uploads_root = File.expand_path(UPLOADS_DIR)
+    if full_path.start_with?(uploads_root + '/') && File.file?(full_path)
+      File.delete(full_path) rescue nil
+    end
   end
 
   def self.normalize_area(val)
@@ -1086,10 +1126,27 @@ module MineroAmbientalAPI
       if method == 'GET' && subpath == '/files'
         rel_key = (req.query && req.query['key']).to_s
         safe_tenant = tenant_id.to_s.gsub(/[^a-zA-Z0-9_-]/, '')
+
+        if defined?(STORAGE_ENGINE) && (rel_key.include?('/api/files/fil_') || rel_key.start_with?('fil_'))
+          fetched = STORAGE_ENGINE.fetch_file_for_tenant(rel_key, requested_company_id: tenant_id)
+          if fetched[:error] == :forbidden
+            return json_res(res, 403, { ok: false, error: fetched[:message] })
+          elsif !fetched[:ok]
+            return json_res(res, 404, { ok: false, error: 'Archivo no encontrado.' })
+          end
+          bytes = STORAGE_ENGINE.read_decompressed_bytes(fetched[:abs_path], fetched[:gzipped])
+          res.status = 200
+          res['Content-Type'] = fetched[:meta]['mime_type'] || 'application/octet-stream'
+          res['X-Content-Type-Options'] = 'nosniff'
+          res['Content-Disposition'] = "inline; filename=\"#{fetched[:meta]['original_name'] || fetched[:meta]['stored_name']}\""
+          res.body = bytes
+          return
+        end
+
         unless rel_key.start_with?("tenants/#{safe_tenant}/minero-ambiental/")
           return json_res(res, 403, { ok: false, error: 'Acceso denegado al archivo solicitado.' })
         end
-        bytes = read_uploaded_file(is_demo, rel_key)
+        bytes = read_uploaded_file(is_demo, rel_key, tenant_id: tenant_id)
         return json_res(res, 404, { ok: false, error: 'Archivo no encontrado.' }) unless bytes
         ext = File.extname(rel_key).downcase
         mime = case ext
@@ -1103,6 +1160,7 @@ module MineroAmbientalAPI
                end
         res.status = 200
         res['Content-Type'] = mime
+        res['X-Content-Type-Options'] = 'nosniff'
         res['Content-Disposition'] = "inline; filename=\"#{File.basename(rel_key)}\""
         res.body = bytes
         return
@@ -1433,9 +1491,11 @@ module MineroAmbientalAPI
         end
 
         saved = nil
+        old_pila_key = nil
         with_db_write(is_demo, tenant_id) do |db|
           idx = db['mining_workforce_monthly_summary'].index { |s| s['tenant_id'] == tenant_id && s['period_year'].to_i == yr && s['period_month'].to_i == mo }
           existing = idx ? db['mining_workforce_monthly_summary'][idx] : {}
+          old_pila_key = existing['pila_support_file_s3_key'] if pila_key && existing['pila_support_file_s3_key'] && existing['pila_support_file_s3_key'] != pila_key
           saved = {
             'id' => existing['id'] || "mwfs-#{SecureRandom.hex(8)}",
             'tenant_id' => tenant_id, 'period_year' => yr, 'period_month' => mo,
@@ -1464,6 +1524,7 @@ module MineroAmbientalAPI
             db['mining_workforce_monthly_summary'] << saved
           end
         end
+        release_uploaded_file(is_demo, old_pila_key, tenant_id) if old_pila_key
         return json_res(res, 200, { ok: true, summary: saved })
       end
 
@@ -1512,7 +1573,7 @@ module MineroAmbientalAPI
         end
         files_hash = {}
         invs.each_with_index do |inv, idx|
-          bytes = read_uploaded_file(is_demo, inv['invoice_file_s3_key'])
+          bytes = read_uploaded_file(is_demo, inv['invoice_file_s3_key'], tenant_id: tenant_id)
           next unless bytes
           fname = "#{format('%02d', inv['period_month'].to_i)}_#{inv['concept_category']}_#{idx + 1}_#{inv['invoice_file_name']}"
           files_hash[fname] = bytes
@@ -1605,9 +1666,18 @@ module MineroAmbientalAPI
 
       if method == 'DELETE' && subpath =~ %r{\A/(\d{4})/contable/invoices/([^/]+)\z}
         inv_id = $2
+        removed_keys = []
         with_db_write(is_demo, tenant_id) do |db|
-          db['mining_accounting_invoices'].reject! { |i| i['tenant_id'] == tenant_id && i['id'] == inv_id }
+          db['mining_accounting_invoices'].reject! do |i|
+            if i['tenant_id'] == tenant_id && i['id'] == inv_id
+              removed_keys << i['invoice_file_s3_key'] if i['invoice_file_s3_key']
+              true
+            else
+              false
+            end
+          end
         end
+        removed_keys.each { |k| release_uploaded_file(is_demo, k, tenant_id) }
         return json_res(res, 200, { ok: true })
       end
 
@@ -1683,8 +1753,10 @@ module MineroAmbientalAPI
             mo = $2.to_i
           end
           cert_key = orig['certificate_s3_key']
+          old_cert_key = nil
           if payload['certificate_base64'] && !payload['certificate_base64'].to_s.empty?
-            cert_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'respel', payload['certificate_file_name'] || 'certificado_respel.pdf', payload['certificate_base64'], true)
+            old_cert_key = cert_key
+            cert_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'respel', payload['certificate_file_name'] || 'certificado_respel.pdf', payload['certificate_base64'], true, replace_ref: old_cert_key)
           end
           updated = orig.merge(
             'period_year' => yr, 'period_month' => mo,
@@ -1705,9 +1777,18 @@ module MineroAmbientalAPI
 
       if method == 'DELETE' && subpath =~ %r{\A/(\d{4})/respel/records/([^/]+)\z}
         rec_id = $2
+        removed_keys = []
         with_db_write(is_demo, tenant_id) do |db|
-          db['mining_respel_records_monthly'].reject! { |r| r['tenant_id'] == tenant_id && r['id'] == rec_id }
+          db['mining_respel_records_monthly'].reject! do |r|
+            if r['tenant_id'] == tenant_id && r['id'] == rec_id
+              removed_keys << r['certificate_s3_key'] if r['certificate_s3_key']
+              true
+            else
+              false
+            end
+          end
         end
+        removed_keys.each { |k| release_uploaded_file(is_demo, k, tenant_id) }
         return json_res(res, 200, { ok: true })
       end
 
@@ -1993,7 +2074,7 @@ module MineroAmbientalAPI
             mo = f_siembra =~ /\A(\d{4})-(\d{2})/ ? $2.to_i : Time.now.month
             raw_fn = payload['foto_principal_name'].to_s.strip
             raw_fn = "#{new_cod}_principal.jpg" if raw_fn.empty?
-            foto_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'compensacion_individuos', "#{SecureRandom.hex(3)}_#{raw_fn}", payload['foto_principal_base64'], true)
+            foto_key = save_uploaded_file(is_demo, tenant_id, yr, mo, 'compensacion_individuos', "#{SecureRandom.hex(3)}_#{raw_fn}", payload['foto_principal_base64'], true, replace_ref: foto_key)
           end
 
           rep_flag = if payload.key?('estado_reposicion')
@@ -2022,10 +2103,26 @@ module MineroAmbientalAPI
 
       if method == 'DELETE' && subpath =~ %r{\A/compensacion/individuos/([^/]+)\z}
         ind_id = $1
+        removed_keys = []
         with_db_write(is_demo, tenant_id) do |db|
-          db['compensacion_individuos'].reject! { |i| i['tenant_id'] == tenant_id && i['id'] == ind_id }
-          db['compensacion_bitacora'].reject! { |b| b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id }
+          db['compensacion_individuos'].reject! do |i|
+            if i['tenant_id'] == tenant_id && i['id'] == ind_id
+              removed_keys << i['foto_principal_url'] if i['foto_principal_url']
+              true
+            else
+              false
+            end
+          end
+          db['compensacion_bitacora'].reject! do |b|
+            if b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id
+              Array(b['fotos_urls']).each { |f| removed_keys << (f.is_a?(Hash) ? f['url'] : f) }
+              true
+            else
+              false
+            end
+          end
         end
+        removed_keys.compact.each { |k| release_uploaded_file(is_demo, k, tenant_id) }
         return json_res(res, 200, { ok: true })
       end
 
@@ -2128,13 +2225,24 @@ module MineroAmbientalAPI
       if method == 'DELETE' && subpath =~ %r{\A/compensacion/individuos/([^/]+)/bitacora/([^/]+)\z}
         ind_id = $1
         entry_id = $2
+        removed_keys = []
         with_db_write(is_demo, tenant_id) do |db|
-          db['compensacion_bitacora'].reject! { |b| b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id && b['id'] == entry_id }
+          db['compensacion_bitacora'].reject! do |b|
+            if b['tenant_id'] == tenant_id && b['individuo_id'] == ind_id && b['id'] == entry_id
+              Array(b['fotos_urls']).each { |f| removed_keys << (f.is_a?(Hash) ? f['url'] : f) }
+              true
+            else
+              false
+            end
+          end
         end
+        removed_keys.compact.each { |k| release_uploaded_file(is_demo, k, tenant_id) }
         return json_res(res, 200, { ok: true })
       end
 
       json_res(res, 404, { ok: false, error: "Ruta Minero Ambiental no encontrada: #{method} #{subpath}" })
+    rescue DoctorPyme::MediaOptimizer::ValidationError => val_err
+      json_res(res, 400, { ok: false, error: val_err.message })
     rescue SecurityError => sec_err
       json_res(res, 403, { ok: false, error: sec_err.message })
     rescue => err

@@ -11,6 +11,14 @@ import { evidenceDB } from '../db.js';
 import { abrirVisorDocumento, abrirVisorEnlaceGuia, previsualizarEvidencia } from './documentViewer.js';
 import { abrirModalFirma, generarSelloFirmaHtml } from './signatures.js';
 import { comprimirFoto } from '../services/compressionService.js';
+import {
+  validateFileClient,
+  optimizeImageClient,
+  optimizeSignatureCanvas,
+  readFileAsDataUrl,
+  showOptimizationFeedback,
+  formatBytes
+} from '../services/fileOptimizer.js';
 import { imprimirRegistroCapacitacionDOC10, imprimirEvaluacionCapacitacionDOC16 } from '../services/trainingReports.js';
 import { formatPresentationEmbedUrl, formatVideoEmbedUrl } from './training.js';
 import { abrirModalPoliticasReglamentosEmpresa, imprimirPoliticaReglamentoEmpresa } from './companyPoliciesModal.js';
@@ -5417,14 +5425,20 @@ function renderVistaAutogestionTrabajador(container, trabajador, esModoAdmin = f
       const previewImg = document.getElementById('wiz-foto-preview-img');
 
       try {
-        const fotoComprimida = await comprimirFoto(file, 800, 800, 0.7);
+        await validateFileClient(file);
+        const opt = await optimizeImageClient(file, 'photo');
         if (previewImg && previewContainer) {
-          previewImg.src = fotoComprimida;
+          previewImg.src = opt.dataUrl;
           previewContainer.classList.remove('hidden');
-          previewContainer.setAttribute('data-base64', fotoComprimida);
+          previewContainer.setAttribute('data-base64', opt.dataUrl);
         }
+        showOptimizationFeedback({
+          ok: true,
+          feedback_text: `Foto optimizada: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
+        });
       } catch (err) {
         console.warn("Error comprimiendo foto:", err);
+        showOptimizationFeedback({ ok: false, error: err.message });
       }
     });
   }
@@ -7414,16 +7428,22 @@ window.abrirModalPreoperacionalTrabajador = function(trabajadorId, toolIdPresele
       const file = e.target.files?.[0];
       if (!file) return;
       try {
-        const comprimida = await comprimirFoto(file, 800, 800, 0.7);
+        await validateFileClient(file);
+        const opt = await optimizeImageClient(file, 'photo');
         const pCont = document.getElementById('preop-preview-container');
         const pImg = document.getElementById('preop-preview-img');
         if (pImg && pCont) {
-          pImg.src = comprimida;
+          pImg.src = opt.dataUrl;
           pCont.classList.remove('hidden');
-          pCont.setAttribute('data-base64', comprimida);
+          pCont.setAttribute('data-base64', opt.dataUrl);
         }
+        showOptimizationFeedback({
+          ok: true,
+          feedback_text: `Foto inspección: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
+        });
       } catch (err) {
         console.warn("Error comprimiendo foto preop:", err);
+        showOptimizationFeedback({ ok: false, error: err.message });
       }
     });
   }
@@ -9837,35 +9857,47 @@ window.abrirModalCarpetaTrabajador = async function(trabajadorId) {
         submitBtn.innerText = "Cargando y asegurando en MinIO S3...";
 
         try {
-          const reader = new FileReader();
-          reader.onload = async () => {
-            const dataUrl = reader.result;
-            const category = document.getElementById('folder-upload-category').value;
-            const title = document.getElementById('folder-upload-title').value.trim();
-            const issueDate = document.getElementById('folder-upload-issue-date')?.value || null;
-            const expirationDate = document.getElementById('folder-upload-expiration-date')?.value || null;
-
-            await store.uploadWorkerFolderDocument({
-              worker_id: trabajador.id,
-              employee_id: trabajador.id,
-              tenant_id: empresa.id,
-              document_category: category,
-              document_title: title,
-              file_name: currentFile.name,
-              data_url: dataUrl,
-              mime_type: currentFile.type || 'application/pdf',
-              issue_date: issueDate,
-              expiration_date: expirationDate
+          const meta = await validateFileClient(currentFile);
+          let dataUrl = '';
+          let sendMime = currentFile.type || 'application/pdf';
+          let sendName = currentFile.name;
+          if (meta.isImage || meta.isSvg) {
+            const opt = await optimizeImageClient(currentFile, 'evidence');
+            dataUrl = opt.dataUrl;
+            sendMime = opt.mime;
+            sendName = opt.fileName;
+            showOptimizationFeedback({
+              ok: true,
+              feedback_text: `Soporte optimizado: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
             });
+          } else {
+            dataUrl = await readFileAsDataUrl(currentFile);
+          }
 
-            alert(`✓ Documento "${title}" cargado exitosamente en el expediente laboral.`);
-            
-            modalEl.innerHTML = renderContenidoModal();
-            bindEventosUpload();
-            if (typeof renderWorkerPortal === 'function') renderWorkerPortal();
-          };
-          reader.readAsDataURL(currentFile);
+          const category = document.getElementById('folder-upload-category').value;
+          const title = document.getElementById('folder-upload-title').value.trim();
+          const issueDate = document.getElementById('folder-upload-issue-date')?.value || null;
+          const expirationDate = document.getElementById('folder-upload-expiration-date')?.value || null;
+
+          await store.uploadWorkerFolderDocument({
+            worker_id: trabajador.id,
+            employee_id: trabajador.id,
+            tenant_id: empresa.id,
+            document_category: category,
+            document_title: title,
+            file_name: sendName,
+            data_url: dataUrl,
+            mime_type: sendMime,
+            issue_date: issueDate,
+            expiration_date: expirationDate
+          });
+
+          alert(`✓ Documento "${title}" cargado y optimizado exitosamente en el expediente laboral.`);
+          modalEl.innerHTML = renderContenidoModal();
+          bindEventosUpload();
+          if (typeof renderWorkerPortal === 'function') renderWorkerPortal();
         } catch (err) {
+          showOptimizationFeedback({ ok: false, error: err.message });
           alert("Error al cargar documento: " + err.message);
           submitBtn.disabled = false;
           submitBtn.innerText = "☁️ Subir y Custodiar en Expediente";
@@ -10092,19 +10124,25 @@ window.abrirModalRegistroFirmaTrabajador = function(trabajadorId, callbackOnSucc
   const previewImg = document.getElementById('preview-worker-sig-upload-img');
   const btnQuitarUpload = document.getElementById('btn-quitar-sig-upload');
 
-  const processUploadedFile = (file) => {
+  const processUploadedFile = async (file) => {
     if (!file || !file.type.startsWith('image/')) {
       alert("Por favor selecciona un archivo de imagen válido (PNG, JPG, SVG o WebP).");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      uploadedSigDataUrl = e.target.result;
+    try {
+      await validateFileClient(file);
+      const opt = await optimizeImageClient(file, 'signature');
+      uploadedSigDataUrl = opt.dataUrl;
       if (previewImg) previewImg.src = uploadedSigDataUrl;
       previewBox?.classList.remove('hidden');
       dropzone?.classList.add('hidden');
-    };
-    reader.readAsDataURL(file);
+      showOptimizationFeedback({
+        ok: true,
+        feedback_text: `Firma optimizada: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
+      });
+    } catch (err) {
+      showOptimizationFeedback({ ok: false, error: err.message });
+    }
   };
 
   fileInput?.addEventListener('change', (e) => {
@@ -10732,19 +10770,33 @@ window.abrirModalReporteConvivenciaWorker = function(trabajadorId) {
   const labelPrev = document.getElementById('ccl-preview-evidencia-nombre');
 
   if (fileInput) {
-    fileInput.addEventListener('change', (e) => {
+    fileInput.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = () => {
-        base64Adjunto = reader.result;
-        if (boxPrev && labelPrev) {
-          labelPrev.textContent = `📎 ${file.name} (${Math.round(file.size / 1024)} KB)`;
-          boxPrev.classList.remove('hidden');
+      try {
+        const meta = await validateFileClient(file);
+        if (meta.isImage || meta.isSvg) {
+          const opt = await optimizeImageClient(file, 'evidence');
+          base64Adjunto = opt.dataUrl;
+          if (boxPrev && labelPrev) {
+            labelPrev.textContent = `📎 ${file.name} (${formatBytes(opt.compressedBytes)}, -${Math.round(opt.savingsPct)}%)`;
+            boxPrev.classList.remove('hidden');
+          }
+          showOptimizationFeedback({
+            ok: true,
+            feedback_text: `Evidencia CCL optimizada: ${formatBytes(opt.originalBytes)} → ${formatBytes(opt.compressedBytes)} (-${Math.round(opt.savingsPct)}%)`
+          });
+        } else {
+          base64Adjunto = await readFileAsDataUrl(file);
+          if (boxPrev && labelPrev) {
+            labelPrev.textContent = `📎 ${file.name} (${formatBytes(file.size)})`;
+            boxPrev.classList.remove('hidden');
+          }
         }
-      };
-      reader.readAsDataURL(file);
+      } catch (err) {
+        showOptimizationFeedback({ ok: false, error: err.message });
+        fileInput.value = '';
+      }
     });
 
     document.getElementById('ccl-btn-quitar-evidencia')?.addEventListener('click', () => {
@@ -10766,7 +10818,8 @@ window.abrirModalReporteConvivenciaWorker = function(trabajadorId) {
 
     let firmaData = null;
     if (huboTrazo && canvas) {
-      firmaData = canvas.toDataURL('image/png');
+      const sigOpt = await optimizeSignatureCanvas(canvas, 800).catch(() => null);
+      firmaData = (sigOpt && sigOpt.dataUrl) || canvas.toDataURL('image/png');
     }
 
     const payload = {
