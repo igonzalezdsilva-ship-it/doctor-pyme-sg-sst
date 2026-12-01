@@ -3,7 +3,7 @@
 // Network-First para el shell y APIs, con fallback offline resistente a ?v=...
 // =============================================================================
 
-const CACHE_NAME = 'doctor-pyme-v3.13';
+const CACHE_NAME = 'doctor-pyme-v3.14';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -82,6 +82,11 @@ self.addEventListener('fetch', (event) => {
 
   // No interceptar la aplicación independiente Doctor Finanzas (/finanzas)
   if (url.pathname === '/finanzas' || url.pathname.startsWith('/finanzas/')) {
+    return;
+  }
+
+  // No interceptar la aplicación independiente Doctor Project (/project)
+  if (url.pathname === '/project' || url.pathname.startsWith('/project/')) {
     return;
   }
 
