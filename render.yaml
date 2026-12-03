@@ -23,3 +23,15 @@ services:
         sync: false
       - key: ALLOWED_ORIGIN
         value: https://doctorpyme.co
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: sg-sst-storage
+      - key: SUPABASE_SNAPSHOT_INTERVAL_SEC
+        value: "180"
+      - key: SUPABASE_SNAPSHOT_KEEP
+        value: "60"
+      - key: SUPABASE_AUTO_RESTORE
+        value: "true"

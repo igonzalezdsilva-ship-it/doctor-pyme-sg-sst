@@ -32,6 +32,10 @@ module DoctorPyme
     AUDIT_MUTEX = Mutex.new
     INDEX_MUTEX = Mutex.new
 
+    class << self
+      attr_accessor :supabase_client
+    end
+
     def self.write_file_atomic!(path, content, binary: false)
       dir = File.dirname(path)
       FileUtils.mkdir_p(dir) unless Dir.exist?(dir)
@@ -56,12 +60,23 @@ module DoctorPyme
       default
     end
 
-    def self.write_db_atomic!(db_file, db_hash, already_locked: false)
+    def self.write_db_atomic!(db_file, db_hash, already_locked: false, skip_supabase: false)
+      payload = nil
       runner = lambda do
         payload = JSON.pretty_generate(db_hash)
         write_file_atomic!(db_file, payload, binary: false)
       end
-      already_locked ? runner.call : DB_MUTEX.synchronize(&runner)
+      res = already_locked ? runner.call : DB_MUTEX.synchronize(&runner)
+
+      if !skip_supabase && payload && supabase_client && supabase_client.enabled? && File.basename(db_file.to_s) == 'database.json'
+        begin
+          supabase_client.enqueue_state_sync(payload, db_hash: db_hash, source: 'write_db_atomic')
+        rescue => e
+          warn "⚠️ [SUPABASE] Error encolando sincronización de estado: #{e.message}"
+        end
+      end
+
+      res
     end
 
     def self.with_db_transaction(db_file)
@@ -82,6 +97,13 @@ module DoctorPyme
           f.puts(entry.to_json)
           f.flush
           f.fsync
+        end
+      end
+      if supabase_client && supabase_client.enabled?
+        begin
+          supabase_client.enqueue_audit_event(entry)
+        rescue => e
+          warn "⚠️ [SUPABASE] Error encolando auditoría: #{e.message}"
         end
       end
     rescue => e
@@ -281,6 +303,8 @@ module DoctorPyme
 
       # 2. Fast-path deduplicación por (company_id + SHA-256 original + categoría)
       fast_hit = nil
+      fast_hit_blob = nil
+      fast_hit_abs_path = nil
       Persistence::INDEX_MUTEX.synchronize do
         idx = load_index_unlocked
         existing_blob_key = idx['by_original_sha'][orig_lookup_key]
@@ -301,12 +325,17 @@ module DoctorPyme
               deduplicated: true,
               base_prefix: base_prefix
             )
+            fast_hit_blob = blob.dup
+            fast_hit_abs_path = abs_path
             save_index_unlocked!(idx)
           end
         end
       end
 
       if fast_hit
+        if Persistence.supabase_client && Persistence.supabase_client.enabled? && fast_hit_blob && fast_hit_abs_path
+          Persistence.supabase_client.enqueue_file_mirror(file_record: fast_hit, blob: fast_hit_blob, abs_path: fast_hit_abs_path)
+        end
         release_replaced_if_needed(replace_file_id, cid, fast_hit['id'])
         return fast_hit
       end
@@ -322,6 +351,8 @@ module DoctorPyme
       abs_path = File.join(@storage_dir, rel_path)
 
       file_record = nil
+      stored_blob_copy = nil
+      stored_abs_path = abs_path
       Persistence::INDEX_MUTEX.synchronize do
         idx = load_index_unlocked
         existing_blob = idx['blobs'][blob_key]
@@ -330,6 +361,7 @@ module DoctorPyme
         if existing_blob && File.exist?(File.join(@storage_dir, existing_blob['rel_path']))
           dedup = true
           blob = existing_blob
+          stored_abs_path = File.join(@storage_dir, existing_blob['rel_path'])
         else
           Persistence.write_file_atomic!(abs_path, disk_bytes, binary: true)
           blob = {
@@ -366,7 +398,12 @@ module DoctorPyme
           deduplicated: dedup,
           base_prefix: base_prefix
         )
+        stored_blob_copy = blob.dup
         save_index_unlocked!(idx)
+      end
+
+      if Persistence.supabase_client && Persistence.supabase_client.enabled? && file_record && stored_blob_copy
+        Persistence.supabase_client.enqueue_file_mirror(file_record: file_record, blob: stored_blob_copy, abs_path: stored_abs_path)
       end
 
       release_replaced_if_needed(replace_file_id, cid, file_record['id'])
@@ -438,6 +475,12 @@ module DoctorPyme
       end
 
       abs_path = resolve_storage_path(blob['rel_path'])
+      if abs_path && !File.exist?(abs_path) && Persistence.supabase_client && Persistence.supabase_client.enabled?
+        dl = Persistence.supabase_client.download_storage_blob(blob['rel_path'])
+        if dl[:ok] && dl[:bytes]
+          Persistence.write_file_atomic!(abs_path, dl[:bytes], binary: true)
+        end
+      end
       return { error: :not_found, message: 'Blob físico no encontrado en almacenamiento.' } unless abs_path && File.exist?(abs_path)
 
       {
@@ -480,6 +523,7 @@ module DoctorPyme
       deleted_blob = false
       freed_bytes = 0
       removed_path = nil
+      removed_rel_path = nil
 
       Persistence::INDEX_MUTEX.synchronize do
         idx = load_index_unlocked
@@ -499,6 +543,7 @@ module DoctorPyme
         if blob
           blob['ref_count'] = remaining_refs
           if remaining_refs <= 0
+            removed_rel_path = blob['rel_path']
             abs_path = resolve_storage_path(blob['rel_path'])
             if abs_path && File.exist?(abs_path)
               freed_bytes = File.size(abs_path)
@@ -513,6 +558,14 @@ module DoctorPyme
         end
 
         save_index_unlocked!(idx)
+      end
+
+      if Persistence.supabase_client && Persistence.supabase_client.enabled?
+        Persistence.supabase_client.enqueue_file_delete(
+          file_id: fid,
+          rel_path: removed_rel_path,
+          deleted_blob: deleted_blob
+        )
       end
 
       {

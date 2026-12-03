@@ -11,6 +11,7 @@ require 'zlib'
 require 'stringio'
 require 'set'
 require_relative 'server_storage'
+require_relative 'server_supabase'
 
 # Módulo de generación de archivos ZIP en memoria sin dependencias externas
 module PureRubyZip
@@ -96,6 +97,9 @@ STORAGE_ENGINE = DoctorPyme::StorageEngine.new(
   backups_dir: BACKUPS_DIR
 )
 
+SUPABASE_CLIENT = DoctorPyme::SupabaseBackupClient.new
+DoctorPyme::Persistence.supabase_client = SUPABASE_CLIENT
+
 def write_db_atomic!(db_hash, already_locked: false)
   DoctorPyme::Persistence.write_db_atomic!(DB_FILE, db_hash, already_locked: already_locked)
 end
@@ -106,6 +110,20 @@ end
 
 def append_audit!(entry)
   DoctorPyme::Persistence.append_audit!(AUDIT_FILE, entry)
+end
+
+# Auto-recuperación prioritaria desde Supabase si el disco está vacío o database.json falta/corrupto.
+# Se ejecuta ANTES de seed_data para nunca sobrescribir producción con datos semilla tras un fallo de disco.
+if (!File.exist?(DB_FILE) || File.size(DB_FILE) < 500) && SUPABASE_CLIENT.enabled? && ENV['SUPABASE_AUTO_RESTORE'] != 'false'
+  begin
+    sb_res = SUPABASE_CLIENT.fetch_live_state
+    if sb_res[:ok] && sb_res[:json_bytes] && sb_res[:json_bytes].bytesize > 500
+      DoctorPyme::Persistence.write_file_atomic!(DB_FILE, sb_res[:json_bytes], binary: true)
+      puts "☁️ [SUPABASE AUTO-RECUPERACIÓN] database.json restaurado desde #{sb_res[:source]} (#{sb_res[:json_bytes].bytesize} B, SHA-256 verificado)."
+    end
+  rescue => e_sb
+    warn "⚠️ [SUPABASE AUTO-RECUPERACIÓN] No se pudo recuperar en arranque: #{e_sb.message}"
+  end
 end
 
 # Inicialización segura en primer arranque sobre Disco Persistente vacío (Render / Docker Volume)
@@ -1066,6 +1084,7 @@ mount_api(server, '/api/health') do |req, res|
       latest_backup: latest_bk ? latest_bk[:filename] : nil,
       latest_backup_at: latest_bk ? latest_bk[:createdAt] : nil
     },
+    supabase: SUPABASE_CLIENT.status_summary,
     tools: DoctorPyme::MediaOptimizer.available_tools.transform_values { |v| !v.nil? }
   }.to_json
 end
@@ -1849,6 +1868,146 @@ mount_api(server, '/api/restore') do |req, res|
   else
     res.status = 405
     res.body = { error: 'Método no permitido' }.to_json
+  end
+end
+
+# -----------------------------------------------------------------------------
+# API: Respaldo, Estado y Restauración en Supabase (PostgreSQL + Storage)
+#   GET  /api/supabase/status     -> Estado de sincronización (?ping=1 prueba conexión)
+#   GET  /api/supabase/snapshots  -> Lista historial de snapshots en Supabase
+#   POST /api/supabase/sync-now   -> Fuerza respaldo inmediato + snapshot (Super Admin)
+#   POST /api/supabase/restore    -> Restaura desde 'live' o snapshot (Super Admin)
+# -----------------------------------------------------------------------------
+mount_api(server, '/api/supabase') do |req, res|
+  add_cors_headers(res)
+  sub = req.path.sub(%r{\A(?:/sst)?/api/supabase}, '')
+  sub = '/status' if sub.empty? || sub == '/'
+
+  if req.request_method == 'OPTIONS'
+    res.status = 200
+  elsif req.request_method == 'GET' && sub == '/status'
+    payload = { ok: true, supabase: SUPABASE_CLIENT.status_summary }
+    if req.query && req.query['ping'] == '1'
+      payload[:ping] = SUPABASE_CLIENT.ping!
+    end
+    res.status = 200
+    res['Content-Type'] = 'application/json; charset=utf-8'
+    res.body = payload.to_json
+  elsif req.request_method == 'GET' && sub == '/snapshots'
+    limit = (req.query && req.query['limit'] ? req.query['limit'].to_i : 50)
+    snaps = SUPABASE_CLIENT.list_snapshots(limit: limit)
+    res.status = snaps[:ok] ? 200 : (SUPABASE_CLIENT.enabled? ? 502 : 503)
+    res['Content-Type'] = 'application/json; charset=utf-8'
+    res.body = snaps.to_json
+  elsif req.request_method == 'POST' && sub == '/sync-now'
+    begin
+      auth_header = req['Authorization'] || req['authorization']
+      claims = verify_jwt_token(auth_header)
+      is_sa = claims &&
+        claims['email'].to_s.strip.downcase == 'i.gonzalez.dsilva@gmail.com' &&
+        %w[SUPERADMIN SUPER_ADMIN].include?((claims['rol'] || claims['role']).to_s.upcase)
+      unless is_sa
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Requiere sesión de Super Administrador.' }.to_json
+        next
+      end
+
+      body_json = JSON.parse(req.body.to_s) rescue {}
+      reason = body_json['reason'].to_s.strip
+      reason = 'manual' if reason.empty?
+      pinned = body_json['pinned'] == true
+
+      unless File.exist?(DB_FILE)
+        res.status = 404
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'database.json no existe en disco.' }.to_json
+        next
+      end
+
+      raw_json = DB_MUTEX.synchronize { File.binread(DB_FILE) }
+      sync_res = SUPABASE_CLIENT.sync_state_now!(
+        raw_json,
+        source: 'api_sync_now',
+        force_snapshot: true,
+        reason: reason,
+        pinned: pinned
+      )
+      if sync_res[:ok]
+        append_audit!({
+          timestamp: Time.now.iso8601,
+          action: 'SUPABASE_MANUAL_SYNC',
+          sha256: sync_res[:sha256],
+          raw_bytes: sync_res[:raw_bytes],
+          compressed_bytes: sync_res[:compressed_bytes],
+          snapshot: sync_res[:snapshot_created]
+        })
+      end
+      res.status = sync_res[:ok] ? 200 : 502
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = sync_res.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  elsif req.request_method == 'POST' && sub == '/restore'
+    begin
+      auth_header = req['Authorization'] || req['authorization']
+      claims = verify_jwt_token(auth_header)
+      is_sa = claims &&
+        claims['email'].to_s.strip.downcase == 'i.gonzalez.dsilva@gmail.com' &&
+        %w[SUPERADMIN SUPER_ADMIN].include?((claims['rol'] || claims['role']).to_s.upcase)
+      unless is_sa
+        res.status = 403
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Requiere sesión de Super Administrador.' }.to_json
+        next
+      end
+
+      body_json = JSON.parse(req.body.to_s) rescue {}
+      snap_name = body_json['snapshot_name'].to_s.strip
+      fetched = snap_name.empty? ? SUPABASE_CLIENT.fetch_live_state : SUPABASE_CLIENT.download_snapshot(snap_name)
+
+      unless fetched[:ok] && fetched[:data].is_a?(Hash)
+        res.status = 404
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: fetched[:error] || 'No se pudo descargar el respaldo de Supabase.' }.to_json
+        next
+      end
+
+      DB_MUTEX.synchronize do
+        if File.exist?(DB_FILE)
+          pre_b = File.join(BACKUPS_DIR, "backup_pre_supabase_restore_#{Time.now.strftime('%Y-%m-%d_%H-%M-%S')}.json.gz")
+          DoctorPyme::Persistence.write_gzip_backup!(DB_FILE, pre_b)
+        end
+        DoctorPyme::Persistence.write_db_atomic!(DB_FILE, fetched[:data], already_locked: true, skip_supabase: true)
+      end
+
+      append_audit!({
+        timestamp: Time.now.iso8601,
+        action: 'RESTORE_FROM_SUPABASE',
+        source: snap_name.empty? ? 'live' : snap_name,
+        bytes: File.size(DB_FILE)
+      })
+
+      res.status = 200
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = {
+        ok: true,
+        restoredFrom: snap_name.empty? ? 'supabase:live' : "supabase:#{snap_name}",
+        bytes: File.size(DB_FILE),
+        meta: fetched[:meta]
+      }.to_json
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
+  else
+    res.status = 405
+    res['Content-Type'] = 'application/json; charset=utf-8'
+    res.body = { ok: false, error: 'Método o ruta no permitida.' }.to_json
   end
 end
 
@@ -7690,10 +7849,15 @@ puts "🚀 PLATAFORMA DE GESTIÓN SG-SST DOCTOR PYME EN EJECUCIÓN"
 puts "   Persistencia Física Atómica: #{DB_FILE}"
 puts "   Almacenamiento Deduplicado SHA-256: #{STORAGE_DIR}"
 puts "   Motor de Backups Comprimidos (.json.gz): #{BACKUPS_DIR}"
+puts "   Respaldo en Nube Supabase: #{SUPABASE_CLIENT.enabled? ? "ACTIVO (bucket: #{SUPABASE_CLIENT.bucket})" : 'INACTIVO (definir SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY)'}"
 puts "   Trazabilidad Legal: #{AUDIT_FILE} (Decreto 1072)"
 puts "================================================================="
 puts "🌐 Servidor local activo en: http://localhost:#{port}"
 puts "👉 Abre tu navegador en la dirección anterior."
 puts "Presiona Ctrl+C en cualquier momento para detener el servidor.\n"
 
-server.start
+begin
+  server.start
+ensure
+  SUPABASE_CLIENT.shutdown!(timeout_sec: 8) if defined?(SUPABASE_CLIENT)
+end
