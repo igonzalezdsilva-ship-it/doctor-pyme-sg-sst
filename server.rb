@@ -445,6 +445,28 @@ end
 class WEBrick::HTTPServlet::FileHandler
   alias_method :orig_do_GET, :do_GET
   def do_GET(req, res)
+    # Liberar la raíz "/" para la página web promocional (landing.html)
+    # y redirigir marcadores antiguos de "/index.html" hacia "/sst/"
+    if req.path == '/'
+      landing_path = File.join(@root, 'landing.html')
+      if File.exist?(landing_path)
+        res.status = 200
+        res['Content-Type'] = 'text/html; charset=utf-8'
+        res['Access-Control-Allow-Origin'] = '*'
+        res['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+        res['Pragma'] = 'no-cache'
+        res['Expires'] = '0'
+        res.body = File.read(landing_path, encoding: 'UTF-8')
+        return
+      end
+    elsif req.path == '/index.html'
+      qs = (req.query_string && !req.query_string.empty?) ? "?#{req.query_string}" : ''
+      res.status = 301
+      res['Location'] = build_external_redirect_url(req, "/sst/#{qs}")
+      res.body = ''
+      return
+    end
+
     orig_do_GET(req, res)
     res['Access-Control-Allow-Origin'] = '*'
     res['Cache-Control'] = 'no-cache, no-store, must-revalidate'
@@ -513,8 +535,41 @@ def mount_api(srv, path, &block)
   srv.mount_proc("/sst#{path}", &handler)
 end
 
-# Soporte para servir la aplicación bajo la subcarpeta /sst
-server.mount('/sst', WEBrick::HTTPServlet::FileHandler, root)
+# Helper para redirecciones compatibles con WEBrick detrás de proxy HTTPS (Render / Cloudflare)
+def build_external_redirect_url(req, target_path)
+  host = (req['x-forwarded-host'] || req['host']).to_s.split(',').first.to_s.strip
+  return target_path if host.empty?
+  proto = req['x-forwarded-proto'].to_s.split(',').first.to_s.strip
+  proto = (host.include?('doctorpyme.co') || host.include?('onrender.com')) ? 'https' : 'http' if proto.empty?
+  "#{proto}://#{host}#{target_path}"
+end
+
+# Soporte para servir la aplicación bajo la subcarpeta /sst (con redirección segura desde /sst sin barra y /Sst /SST)
+class SstFileHandler < WEBrick::HTTPServlet::FileHandler
+  def service(req, res)
+    if req.path == '/sst'
+      qs = (req.query_string && !req.query_string.empty?) ? "?#{req.query_string}" : ''
+      res.status = 301
+      res['Location'] = build_external_redirect_url(req, "/sst/#{qs}")
+      res.body = ''
+      return
+    end
+    super
+  end
+end
+
+server.mount('/sst', SstFileHandler, root)
+
+['/Sst', '/SST', '/sSt', '/ssT', '/SSt', '/sST', '/SsT'].each do |variant|
+  server.mount_proc(variant) do |req, res|
+    rest = req.path.sub(%r{\A#{Regexp.escape(variant)}}, '')
+    rest = '/' if rest.empty?
+    qs = (req.query_string && !req.query_string.empty?) ? "?#{req.query_string}" : ''
+    res.status = 301
+    res['Location'] = build_external_redirect_url(req, "/sst#{rest}#{qs}")
+    res.body = ''
+  end
+end
 
 # Servir archivos físicos adjuntos subidos
 server.mount('/uploads', WEBrick::HTTPServlet::FileHandler, UPLOADS_DIR)

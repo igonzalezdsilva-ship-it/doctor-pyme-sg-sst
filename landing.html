@@ -1150,7 +1150,7 @@
       </div>
 
       <div class="mt-4 text-center">
-        <a href="./index.html?login=true#login" class="text-[11px] text-teal-700 hover:text-teal-900 font-bold underline transition">
+        <a href="/sst/?login=true#login" class="text-[11px] text-teal-700 hover:text-teal-900 font-bold underline transition">
           Ingresar en pantalla completa →
         </a>
       </div>
@@ -1252,7 +1252,7 @@
         <p class="text-xs text-slate-400 max-w-md mb-4">
           1. Diagnóstico automático de estándares • 2. Carga y verificación documental • 3. Plan de trabajo con alertas • 4. Acompañamiento con IA.
         </p>
-        <a href="./index.html" class="px-5 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold transition shadow-md">
+        <a href="/sst/" class="px-5 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold transition shadow-md">
           Probar en Vivo en la Plataforma Ahora
         </a>
       </div>
@@ -1337,7 +1337,7 @@
       e.preventDefault();
       const email = document.getElementById('lead-email-input').value;
       alert(`¡Excelente! Hemos reservado tu acceso de prueba gratuita de 14 días para: ${email}. Te estamos redirigiendo a la plataforma.`);
-      window.location.href = './index.html';
+      window.location.href = '/sst/';
     };
 
     // =========================================================================
@@ -1471,7 +1471,7 @@
           };
           localStorage.setItem('DOCTOR_PYME_SESSION_V2', JSON.stringify(session));
           localStorage.removeItem('DOCTOR_PYME_LOGGED_OUT');
-          window.location.href = './index.html#dashboard';
+          window.location.href = '/sst/#dashboard';
           return;
         }
 
@@ -1525,7 +1525,7 @@
           localStorage.setItem('SG_SST_ACTIVE_COMPANY_ID', empresaEncontrada.id);
           localStorage.setItem('DOCTOR_PYME_SESSION_V2', JSON.stringify(session));
           localStorage.removeItem('DOCTOR_PYME_LOGGED_OUT');
-          window.location.href = './index.html#dashboard';
+          window.location.href = '/sst/#dashboard';
           return;
         }
 
@@ -1567,7 +1567,7 @@
           }
           localStorage.setItem('DOCTOR_PYME_SESSION_V2', JSON.stringify(session));
           localStorage.removeItem('DOCTOR_PYME_LOGGED_OUT');
-          window.location.href = './index.html#portal-trabajador';
+          window.location.href = '/sst/#portal-trabajador';
           return;
         }
 
