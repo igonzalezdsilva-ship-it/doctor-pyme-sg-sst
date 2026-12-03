@@ -664,6 +664,10 @@ async function initApp() {
   }
 
   await loadEffectiveAccess(null, true);
+  if (routerDebounceTimer) {
+    clearTimeout(routerDebounceTimer);
+    routerDebounceTimer = null;
+  }
   actualizarSelectorCabecera();
   router();
 }

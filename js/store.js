@@ -907,13 +907,18 @@ class Store {
     this.syncState = 'syncing';
     this.pendingSync = false;
     this._syncInFlight = false;
+    this._lastSyncCompletedAt = 0;
     setEvidenceStoreRef(this);
     this.init();
     this.sincronizarConServidorFisico();
 
     // Sincronización automática periódica y reactiva a cambios de pestaña, foco o reconexión
     if (typeof window !== 'undefined') {
-      window.addEventListener('focus', () => this.sincronizarConServidorFisico());
+      const syncIfStale = () => {
+        if (Date.now() - this._lastSyncCompletedAt < 5000) return;
+        this.sincronizarConServidorFisico();
+      };
+      window.addEventListener('focus', syncIfStale);
       window.addEventListener('online', () => this.forzarSincronizacion());
       window.addEventListener('offline', () => {
         this.syncState = 'offline';
@@ -922,10 +927,10 @@ class Store {
       });
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          this.sincronizarConServidorFisico();
+          syncIfStale();
         }
       });
-      // Comprobación de integridad con el servidor cada 30 segundos
+      // Comprobación de integridad con el servidor cada 30 segundos (silenciosa si no hay cambios)
       setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
           this.sincronizarConServidorFisico();
@@ -1422,8 +1427,15 @@ class Store {
   async sincronizarConServidorFisico(forcePush = false) {
     if (typeof fetch === 'undefined' || this._syncInFlight) return;
     this._syncInFlight = true;
+    const wasAlreadySynced = this.serverSynced;
+    let prevSerialized = null;
+    if (wasAlreadySynced && this.data) {
+      try { prevSerialized = JSON.stringify(this.data); } catch {}
+    }
     this.syncState = 'syncing';
-    this.notifySaveStatus({ status: 'syncing', serverSynced: this.serverSynced, timestamp: this.lastSaved });
+    if (!wasAlreadySynced || forcePush) {
+      this.notifySaveStatus({ status: 'syncing', serverSynced: this.serverSynced, timestamp: this.lastSaved });
+    }
 
     try {
       const resp = await fetch(this.getApiUrl('/data'));
@@ -1617,8 +1629,13 @@ class Store {
           // Respaldar evaluaciones en ambas identidades de Ladrillos Ochoa
           this.data.evaluaciones['emp-004'] = this.data.evaluaciones[ID_OCHOA];
 
-          // Auto-hidratar IndexedDB con diagramas y evidencias desde la base de datos
-          if (typeof evidenceDB !== 'undefined' && evidenceDB.autoHidratarDesdeServidor) {
+          // Detectar si realmente hubo cambios frente al estado ya renderizado para evitar parpadeos en pantalla
+          let nextSerialized = null;
+          try { nextSerialized = JSON.stringify(this.data); } catch {}
+          const dataChanged = !wasAlreadySynced || prevSerialized === null || prevSerialized !== nextSerialized;
+
+          // Auto-hidratar IndexedDB solo en primera sincronización o cuando existan cambios reales
+          if (dataChanged && typeof evidenceDB !== 'undefined' && evidenceDB.autoHidratarDesdeServidor) {
             try {
               await evidenceDB.autoHidratarDesdeServidor(this.data);
             } catch (errHydrate) {
@@ -1649,15 +1666,20 @@ class Store {
             storage.setItem(ACTIVE_YEAR_KEY, '2025');
           }
 
-          try {
-            storage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-            if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
-              evidenceDB.guardarSnapshot(this.data).catch(() => {});
-            }
-          } catch {}
+          if (dataChanged) {
+            try {
+              storage.setItem(STORAGE_KEY, nextSerialized || JSON.stringify(this.data));
+              if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
+                evidenceDB.guardarSnapshot(this.data).catch(() => {});
+              }
+            } catch {}
+          }
 
           this.pendingSync = false;
-          this.notify();
+          this._lastSyncCompletedAt = Date.now();
+          if (dataChanged) {
+            this.notify();
+          }
           this.notifySaveStatus({
             status: 'ok',
             serverSynced: true,
