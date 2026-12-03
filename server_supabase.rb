@@ -764,10 +764,17 @@ module DoctorPyme
 
     def rest_request(method, path_with_query, body: nil, extra_headers: {})
       uri = URI.parse("#{@url}/rest/v1/#{path_with_query.sub(%r{\A/+}, '')}")
-      headers = auth_headers.merge('Accept' => 'application/json')
+      headers = auth_headers.merge(
+        'Accept' => 'application/json',
+        'Accept-Encoding' => 'identity'
+      )
       headers['Content-Type'] = 'application/json' if body
       headers.merge!(extra_headers)
-      execute_http(uri, method, body: body, headers: headers)
+      res = execute_http(uri, method, body: body, headers: headers)
+      if res[:ok] && res[:body] && res[:body].bytesize >= 2 && res[:body].getbyte(0) == 0x1f && res[:body].getbyte(1) == 0x8b
+        res[:body] = gunzip_decompress(res[:body]).force_encoding('UTF-8')
+      end
+      res
     end
 
     def upload_object(storage_path, bytes, content_type: 'application/octet-stream')
