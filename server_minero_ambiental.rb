@@ -1481,6 +1481,135 @@ module MineroAmbientalAPI
         return json_res(res, 200, { ok: true, copied_count: copied, from_year: prev_yr, from_month: prev_mo })
       end
 
+      # CRUD individual y limpieza de empleados cargados en nómina mensual
+      if method == 'POST' && subpath =~ %r{\A/(\d{4})/personal/(\d{1,2})/employees\z}
+        yr = $1.to_i
+        mo = $2.to_i
+        payload = JSON.parse(req.body) rescue {}
+        doc = (payload['document_id'] || payload['identificacion'] || '').to_s.strip
+        nom = (payload['employee_full_name'] || payload['trabajador'] || '').to_s.strip
+        return json_res(res, 400, { ok: false, error: 'El nombre y la identificación del trabajador son obligatorios.' }) if doc.empty? || nom.empty?
+
+        created = nil
+        duplicate_err = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          exists = db['mining_payroll_employees_monthly'].any? do |e|
+            e['tenant_id'] == tenant_id && e['period_year'].to_i == yr && e['period_month'].to_i == mo && e['document_id'].to_s.strip == doc
+          end
+          if exists
+            duplicate_err = "Ya existe un trabajador con identificación #{doc} en #{MONTH_NAMES[mo - 1]} #{yr}."
+          else
+            created = {
+              'id' => "mpemp-#{SecureRandom.hex(8)}",
+              'tenant_id' => tenant_id,
+              'import_id' => nil,
+              'period_year' => yr,
+              'period_month' => mo,
+              'employee_full_name' => nom,
+              'document_id' => doc,
+              'mining_area' => normalize_area(payload['mining_area'] || payload['area']),
+              'gender' => normalize_gender(payload['gender'] || payload['genero']),
+              'contract_category' => normalize_contract(payload['contract_category'] || payload['tipo_vinculacion']),
+              'role_group' => normalize_role_group(payload['role_group'] || payload['grupo_cargo']),
+              'origin_region' => normalize_origin(payload['origin_region'] || payload['procedencia']),
+              'in_social_security_pila' => payload['in_social_security_pila'] != false,
+              'updated_at' => now_bogota
+            }
+            db['mining_payroll_employees_monthly'] << created
+          end
+        end
+        return json_res(res, 409, { ok: false, error: duplicate_err }) if duplicate_err
+        return json_res(res, 200, { ok: true, employee: created })
+      end
+
+      if %w[PUT PATCH].include?(method) && subpath =~ %r{\A/(\d{4})/personal/(\d{1,2})/employees/([^/]+)\z}
+        yr = $1.to_i
+        mo = $2.to_i
+        emp_id = URI.decode_www_form_component($3)
+        payload = JSON.parse(req.body) rescue {}
+        doc = (payload['document_id'] || payload['identificacion'] || '').to_s.strip
+        nom = (payload['employee_full_name'] || payload['trabajador'] || '').to_s.strip
+        return json_res(res, 400, { ok: false, error: 'El nombre y la identificación del trabajador son obligatorios.' }) if doc.empty? || nom.empty?
+
+        updated = nil
+        err_status = nil
+        err_msg = nil
+        with_db_write(is_demo, tenant_id) do |db|
+          idx = db['mining_payroll_employees_monthly'].index do |e|
+            e['id'] == emp_id && e['tenant_id'] == tenant_id && e['period_year'].to_i == yr && e['period_month'].to_i == mo
+          end
+          unless idx
+            err_status = 404
+            err_msg = 'Trabajador no encontrado en la nómina del mes seleccionado.'
+            next
+          end
+          collision = db['mining_payroll_employees_monthly'].any? do |e|
+            e['id'] != emp_id && e['tenant_id'] == tenant_id && e['period_year'].to_i == yr && e['period_month'].to_i == mo && e['document_id'].to_s.strip == doc
+          end
+          if collision
+            err_status = 409
+            err_msg = "Ya existe otro trabajador con identificación #{doc} en #{MONTH_NAMES[mo - 1]} #{yr}."
+            next
+          end
+          prev = db['mining_payroll_employees_monthly'][idx]
+          updated = prev.merge(
+            'employee_full_name' => nom,
+            'document_id' => doc,
+            'mining_area' => normalize_area(payload['mining_area'] || payload['area'] || prev['mining_area']),
+            'gender' => normalize_gender(payload['gender'] || payload['genero'] || prev['gender']),
+            'contract_category' => normalize_contract(payload['contract_category'] || payload['tipo_vinculacion'] || prev['contract_category']),
+            'role_group' => normalize_role_group(payload['role_group'] || payload['grupo_cargo'] || prev['role_group']),
+            'origin_region' => normalize_origin(payload.key?('origin_region') ? payload['origin_region'] : (payload.key?('procedencia') ? payload['procedencia'] : prev['origin_region'])),
+            'in_social_security_pila' => payload.key?('in_social_security_pila') ? (payload['in_social_security_pila'] != false) : (prev['in_social_security_pila'] != false),
+            'updated_at' => now_bogota
+          )
+          db['mining_payroll_employees_monthly'][idx] = updated
+        end
+        return json_res(res, err_status, { ok: false, error: err_msg }) if err_status
+        return json_res(res, 200, { ok: true, employee: updated })
+      end
+
+      if method == 'DELETE' && subpath =~ %r{\A/(\d{4})/personal/(\d{1,2})/employees/([^/]+)\z}
+        yr = $1.to_i
+        mo = $2.to_i
+        emp_id = URI.decode_www_form_component($3)
+        deleted = false
+        with_db_write(is_demo, tenant_id) do |db|
+          before = db['mining_payroll_employees_monthly'].size
+          db['mining_payroll_employees_monthly'].reject! do |e|
+            e['id'] == emp_id && e['tenant_id'] == tenant_id && e['period_year'].to_i == yr && e['period_month'].to_i == mo
+          end
+          deleted = db['mining_payroll_employees_monthly'].size < before
+          if deleted
+            db['mining_employee_absences_monthly'].reject! do |a|
+              a['payroll_employee_id'] == emp_id && a['tenant_id'] == tenant_id && a['period_year'].to_i == yr && a['period_month'].to_i == mo
+            end
+          end
+        end
+        return json_res(res, 404, { ok: false, error: 'Trabajador no encontrado en la nómina del mes.' }) unless deleted
+        return json_res(res, 200, { ok: true, deleted_id: emp_id })
+      end
+
+      if method == 'DELETE' && subpath =~ %r{\A/(\d{4})/personal/(\d{1,2})/employees\z}
+        yr = $1.to_i
+        mo = $2.to_i
+        removed_count = 0
+        with_db_write(is_demo, tenant_id) do |db|
+          before = db['mining_payroll_employees_monthly'].size
+          db['mining_payroll_employees_monthly'].reject! do |e|
+            e['tenant_id'] == tenant_id && e['period_year'].to_i == yr && e['period_month'].to_i == mo
+          end
+          removed_count = before - db['mining_payroll_employees_monthly'].size
+          db['mining_employee_absences_monthly'].reject! do |a|
+            a['tenant_id'] == tenant_id && a['period_year'].to_i == yr && a['period_month'].to_i == mo
+          end
+          db['mining_payroll_imports'].reject! do |imp|
+            imp['tenant_id'] == tenant_id && imp['period_year'].to_i == yr && imp['period_month'].to_i == mo
+          end
+        end
+        return json_res(res, 200, { ok: true, removed_count: removed_count })
+      end
+
       if %w[PUT POST].include?(method) && subpath =~ %r{\A/(\d{4})/personal/(\d{1,2})/summary\z}
         yr = $1.to_i
         mo = $2.to_i

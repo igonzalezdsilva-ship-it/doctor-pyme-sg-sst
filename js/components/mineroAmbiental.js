@@ -56,13 +56,48 @@ const ABSENCE_TYPES = [
   ['AUSENCIA_TRABAJADOR', 'Ausencia de trabajador']
 ];
 
+const PAYROLL_AREAS = [
+  ['EXPLOTACION', 'Explotación'],
+  ['OPERACION', 'Operación'],
+  ['MANTENIMIENTO', 'Mantenimiento'],
+  ['ADMINISTRACION', 'Administración']
+];
+
+const PAYROLL_GENDERS = [
+  ['HOMBRE', 'Hombre'],
+  ['MUJER', 'Mujer']
+];
+
+const PAYROLL_CONTRACTS = [
+  ['PERMANENTE', 'Permanente'],
+  ['TEMPORAL', 'Temporal'],
+  ['CONTRATISTA_EXTERNO', 'Contratista externo'],
+  ['SENA_LECTIVA', 'SENA Lectiva'],
+  ['SENA_PRODUCTIVA', 'SENA Productiva']
+];
+
+const PAYROLL_ROLE_GROUPS = [
+  ['OPERARIO_OBRERO', 'Operario / Obrero'],
+  ['DIRECTIVO_ADMINISTRATIVO', 'Directivo / Administrativo']
+];
+
+const PAYROLL_ORIGINS = [
+  ['', 'Sin especificar'],
+  ['BOGOTA_DC', 'Bogotá D.C.'],
+  ['OTROS_MUN_CUNDINAMARCA', 'Otros mun. Cundinamarca'],
+  ['OTROS_DEPARTAMENTOS', 'Otros departamentos'],
+  ['EXTRANJERO', 'Extranjero']
+];
+
 const state = {
   year: null,
   month: new Date().getMonth() + 1,
   contableTab: 'RECURSOS_COMBUSTIBLE',
   respelView: 'month', // 'month' | 'annual'
   respelMetric: 'weight_kg', // 'weight_kg' | 'volume_m3' | 'quantity_generated'
-  respelFilterCat: 'ALL'
+  respelFilterCat: 'ALL',
+  personalSearch: '',
+  personalAreaFilter: 'ALL'
 };
 
 function esc(v) {
@@ -758,6 +793,67 @@ export async function renderMineroPersonal(container) {
                 </tbody>
               </table>
             </div>
+
+            <!-- LISTADO DETALLADO EDITABLE DE NÓMINA CARGADA -->
+            <div style="border-top:1px solid var(--border); padding-top:1rem; display:flex; flex-direction:column; gap:0.75rem;">
+              <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+                <div>
+                  <h3 style="margin:0; font-size:0.9375rem; font-weight:600; color:var(--foreground);">
+                    Listado detallado de personal cargado (<span id="ma-emp-count-label">${fmtInt(data.employees.length)}</span>)
+                  </h3>
+                  <p class="ma-hint" style="margin:0.15rem 0 0;">Visualiza, edita o elimina registros individuales cargados por CSV, o agrega trabajadores manualmente.</p>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:0.5rem;">
+                  <button type="button" id="ma-btn-add-emp" class="ma-btn-secondary">+ Agregar trabajador</button>
+                  ${data.employees.length > 0 ? `<button type="button" id="ma-btn-export-emp-csv" class="ma-btn-secondary">Exportar CSV actual</button>` : ''}
+                  ${data.employees.length > 0 ? `<button type="button" id="ma-btn-clear-payroll" class="ma-btn-danger-ghost">Vaciar nómina del mes</button>` : ''}
+                </div>
+              </div>
+
+              ${
+                data.employees.length === 0
+                  ? `<div class="ma-empty" style="padding:1rem;">Aún no hay trabajadores cargados en ${MONTHS_FULL[state.month - 1]} ${year}. Importa un archivo CSV o agrega trabajadores manualmente.</div>`
+                  : `
+                    <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+                      <input
+                        id="ma-emp-search"
+                        type="search"
+                        value="${esc(state.personalSearch)}"
+                        placeholder="Buscar por nombre o identificación..."
+                        style="flex:1 1 220px; height:2.25rem; padding:0 0.75rem; border:1px solid var(--border); border-radius:var(--radius); background:var(--card); font-size:0.8125rem;"
+                      >
+                      <select
+                        id="ma-emp-area-filter"
+                        aria-label="Filtrar por área"
+                        style="height:2.25rem; padding:0 0.75rem; border:1px solid var(--border); border-radius:var(--radius); background:var(--card); font-size:0.8125rem;"
+                      >
+                        <option value="ALL" ${state.personalAreaFilter === 'ALL' ? 'selected' : ''}>Todas las áreas (${data.employees.length})</option>
+                        ${PAYROLL_AREAS.map(([code, lbl]) => `<option value="${code}" ${state.personalAreaFilter === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                      </select>
+                    </div>
+
+                    <div class="ma-table-wrap" style="max-height:420px; overflow-y:auto;">
+                      <table class="ma-table">
+                        <thead>
+                          <tr>
+                            <th style="width:42px;">#</th>
+                            <th>Trabajador</th>
+                            <th>Identificación</th>
+                            <th>Área</th>
+                            <th>Género</th>
+                            <th>Vinculación</th>
+                            <th>Grupo cargo</th>
+                            <th>Procedencia</th>
+                            <th>PILA</th>
+                            <th class="num">Acciones</th>
+                          </tr>
+                        </thead>
+                        <tbody id="ma-emp-tbody"></tbody>
+                      </table>
+                    </div>
+                  `
+              }
+            </div>
           </div>
         </div>
 
@@ -946,6 +1042,229 @@ export async function renderMineroPersonal(container) {
       try {
         const res = await apiFetch(tenant.id, `/${year}/personal/${state.month}/copy-previous`, { method: 'POST', body: {} });
         notify(`Se copiaron ${res.copied_count} trabajadores del mes anterior.`);
+        renderMineroPersonal(container);
+      } catch (err) {
+        notify(err.message, 'error');
+      }
+    });
+
+    // Gestión interactiva del listado detallado de nómina (visualizar, editar, agregar, eliminar y exportar CSV)
+    const contractLabels = Object.fromEntries(PAYROLL_CONTRACTS);
+    const roleGroupLabels = Object.fromEntries(PAYROLL_ROLE_GROUPS);
+    const originLabels = Object.fromEntries(PAYROLL_ORIGINS);
+    const genderLabels = Object.fromEntries(PAYROLL_GENDERS);
+
+    const openEmployeeDrawer = (emp = null) => {
+      const isEdit = Boolean(emp && emp.id);
+      openDrawer({
+        id: 'ma-drawer-payroll-emp',
+        title: isEdit ? `Editar trabajador · ${MONTHS_FULL[state.month - 1]} ${year}` : `Agregar trabajador · ${MONTHS_FULL[state.month - 1]} ${year}`,
+        bodyHtml: `
+          <form id="ma-form-payroll-emp" style="display:flex; flex-direction:column; gap:0.875rem;">
+            <div class="ma-field">
+              <label for="pe-name">Nombre completo del trabajador *</label>
+              <input id="pe-name" type="text" value="${esc(emp?.employee_full_name || '')}" placeholder="Ej. Carlos Andrés Pérez" required>
+            </div>
+            <div class="ma-form-grid">
+              <div class="ma-field">
+                <label for="pe-doc">Identificación / Cédula *</label>
+                <input id="pe-doc" type="text" value="${esc(emp?.document_id || '')}" placeholder="Ej. 1020304050" required>
+              </div>
+              <div class="ma-field">
+                <label for="pe-gender">Género *</label>
+                <select id="pe-gender" required>
+                  ${PAYROLL_GENDERS.map(([code, lbl]) => `<option value="${code}" ${(emp?.gender || 'HOMBRE') === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="ma-form-grid">
+              <div class="ma-field">
+                <label for="pe-area">Área minera / operativa *</label>
+                <select id="pe-area" required>
+                  ${PAYROLL_AREAS.map(([code, lbl]) => `<option value="${code}" ${(emp?.mining_area || 'OPERACION') === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </div>
+              <div class="ma-field">
+                <label for="pe-contract">Tipo de vinculación</label>
+                <select id="pe-contract">
+                  ${PAYROLL_CONTRACTS.map(([code, lbl]) => `<option value="${code}" ${(emp?.contract_category || 'PERMANENTE') === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="ma-form-grid">
+              <div class="ma-field">
+                <label for="pe-role">Grupo de cargo</label>
+                <select id="pe-role">
+                  ${PAYROLL_ROLE_GROUPS.map(([code, lbl]) => `<option value="${code}" ${(emp?.role_group || 'OPERARIO_OBRERO') === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </div>
+              <div class="ma-field">
+                <label for="pe-origin">Procedencia</label>
+                <select id="pe-origin">
+                  ${PAYROLL_ORIGINS.map(([code, lbl]) => `<option value="${code}" ${(emp?.origin_region || '') === code ? 'selected' : ''}>${lbl}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.8125rem; color:var(--foreground); cursor:pointer;">
+              <input id="pe-pila" type="checkbox" ${emp?.in_social_security_pila !== false ? 'checked' : ''}>
+              <span>Incluido en cotización de seguridad social (PILA)</span>
+            </label>
+            <div id="pe-error" style="display:none; padding:0.625rem 0.75rem; border-radius:var(--radius); background:var(--danger-bg); color:var(--danger-fg); border:1px solid var(--danger-border); font-size:0.8125rem;"></div>
+          </form>
+        `,
+        footerHtml: `
+          <button type="button" class="ma-btn-secondary" data-close-drawer>Cancelar</button>
+          <button type="button" id="ma-save-payroll-emp" class="ma-btn-primary">${isEdit ? 'Guardar cambios' : 'Agregar a nómina'}</button>
+        `,
+        onBind(backdrop, close) {
+          const saveBtn = backdrop.querySelector('#ma-save-payroll-emp');
+          const errBox = backdrop.querySelector('#pe-error');
+          const submitEmployee = async () => {
+            errBox.style.display = 'none';
+            const body = {
+              employee_full_name: backdrop.querySelector('#pe-name').value.trim(),
+              document_id: backdrop.querySelector('#pe-doc').value.trim(),
+              mining_area: backdrop.querySelector('#pe-area').value,
+              gender: backdrop.querySelector('#pe-gender').value,
+              contract_category: backdrop.querySelector('#pe-contract').value,
+              role_group: backdrop.querySelector('#pe-role').value,
+              origin_region: backdrop.querySelector('#pe-origin').value,
+              in_social_security_pila: backdrop.querySelector('#pe-pila').checked
+            };
+            if (!body.employee_full_name || !body.document_id) {
+              errBox.textContent = 'El nombre completo y la identificación son obligatorios.';
+              errBox.style.display = 'block';
+              return;
+            }
+            saveBtn.disabled = true;
+            try {
+              const endpoint = isEdit
+                ? `/${year}/personal/${state.month}/employees/${encodeURIComponent(emp.id)}`
+                : `/${year}/personal/${state.month}/employees`;
+              await apiFetch(tenant.id, endpoint, { method: isEdit ? 'PUT' : 'POST', body });
+              close();
+              notify(isEdit ? 'Datos del trabajador actualizados.' : 'Trabajador agregado a la nómina del mes.');
+              renderMineroPersonal(container);
+            } catch (err) {
+              errBox.textContent = err.message;
+              errBox.style.display = 'block';
+              saveBtn.disabled = false;
+            }
+          };
+          saveBtn.addEventListener('click', submitEmployee);
+          backdrop.querySelector('#ma-form-payroll-emp').addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            submitEmployee();
+          });
+        }
+      });
+    };
+
+    const renderEmployeesTable = () => {
+      const tbody = container.querySelector('#ma-emp-tbody');
+      const countLbl = container.querySelector('#ma-emp-count-label');
+      if (!tbody) return;
+      const q = (state.personalSearch || '').trim().toLowerCase();
+      const areaF = state.personalAreaFilter || 'ALL';
+      const filtered = (data.employees || []).filter((e) => {
+        if (areaF !== 'ALL' && e.mining_area !== areaF) return false;
+        if (q) {
+          const hay = `${e.employee_full_name || ''} ${e.document_id || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (countLbl) {
+        countLbl.textContent = filtered.length === data.employees.length
+          ? fmtInt(data.employees.length)
+          : `${fmtInt(filtered.length)} de ${fmtInt(data.employees.length)}`;
+      }
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--muted-foreground); padding:1.25rem;">No se encontraron trabajadores con el filtro aplicado.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtered.map((e, idx) => `
+        <tr>
+          <td class="tabular-nums" style="color:var(--muted-foreground);">${idx + 1}</td>
+          <td><strong>${esc(e.employee_full_name)}</strong></td>
+          <td class="nit">${esc(e.document_id)}</td>
+          <td><span class="ma-badge neutral">${esc(areaLabels[e.mining_area] || e.mining_area)}</span></td>
+          <td>${esc(genderLabels[e.gender] || e.gender)}</td>
+          <td>${esc(contractLabels[e.contract_category] || e.contract_category || 'Permanente')}</td>
+          <td>${esc(roleGroupLabels[e.role_group] || e.role_group || 'Operario / Obrero')}</td>
+          <td>${esc(originLabels[e.origin_region || ''] || e.origin_region || '—')}</td>
+          <td><span class="ma-badge ${e.in_social_security_pila !== false ? 'ok' : 'warn'}">${e.in_social_security_pila !== false ? 'Sí' : 'No'}</span></td>
+          <td class="num" style="white-space:nowrap;">
+            <button type="button" class="ma-btn-secondary" style="padding:0.25rem 0.6rem; font-size:0.75rem;" data-edit-emp="${esc(e.id)}">Editar</button>
+            <button type="button" class="ma-btn-danger-ghost" style="padding:0.25rem 0.5rem; font-size:0.75rem;" data-del-emp="${esc(e.id)}">Eliminar</button>
+          </td>
+        </tr>
+      `).join('');
+
+      tbody.querySelectorAll('[data-edit-emp]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const emp = data.employees.find((x) => x.id === btn.getAttribute('data-edit-emp'));
+          if (emp) openEmployeeDrawer(emp);
+        });
+      });
+
+      tbody.querySelectorAll('[data-del-emp]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const emp = data.employees.find((x) => x.id === btn.getAttribute('data-del-emp'));
+          if (!emp) return;
+          if (!confirm(`¿Eliminar a "${emp.employee_full_name}" (ID ${emp.document_id}) de la nómina de ${MONTHS_FULL[state.month - 1]} ${year}?`)) return;
+          try {
+            await apiFetch(tenant.id, `/${year}/personal/${state.month}/employees/${encodeURIComponent(emp.id)}`, { method: 'DELETE' });
+            notify(`Trabajador ${emp.employee_full_name} eliminado de la nómina.`);
+            renderMineroPersonal(container);
+          } catch (err) {
+            notify(err.message, 'error');
+          }
+        });
+      });
+    };
+
+    renderEmployeesTable();
+
+    container.querySelector('#ma-emp-search')?.addEventListener('input', (e) => {
+      state.personalSearch = e.target.value;
+      renderEmployeesTable();
+    });
+    container.querySelector('#ma-emp-area-filter')?.addEventListener('change', (e) => {
+      state.personalAreaFilter = e.target.value;
+      renderEmployeesTable();
+    });
+    container.querySelector('#ma-btn-add-emp')?.addEventListener('click', () => openEmployeeDrawer(null));
+
+    container.querySelector('#ma-btn-export-emp-csv')?.addEventListener('click', () => {
+      const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const headerRow = 'Trabajador,Identificacion,Area,Genero,Tipo_Vinculacion,Grupo_Cargo,Procedencia';
+      const rows = (data.employees || []).map((e) => [
+        e.employee_full_name,
+        e.document_id,
+        areaLabels[e.mining_area] || e.mining_area,
+        genderLabels[e.gender] || e.gender,
+        e.contract_category || 'PERMANENTE',
+        e.role_group || 'OPERARIO_OBRERO',
+        e.origin_region || ''
+      ].map(csvEsc).join(','));
+      const csv = '\uFEFF' + [headerRow, ...rows].join('\n') + '\n';
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      const objUrl = URL.createObjectURL(blob);
+      a.href = objUrl;
+      a.download = `Nomina_${MONTHS[state.month - 1]}_${year}.csv`;
+      a.click();
+      URL.revokeObjectURL(objUrl);
+    });
+
+    container.querySelector('#ma-btn-clear-payroll')?.addEventListener('click', async () => {
+      if (!confirm(`¿Vaciar toda la nómina cargada de ${MONTHS_FULL[state.month - 1]} ${year} (${data.employees.length} trabajadores)? Esta acción también eliminará las ausencias asociadas a este mes.`)) return;
+      try {
+        const res = await apiFetch(tenant.id, `/${year}/personal/${state.month}/employees`, { method: 'DELETE' });
+        state.personalSearch = '';
+        state.personalAreaFilter = 'ALL';
+        notify(`Nómina de ${MONTHS_FULL[state.month - 1]} vaciada (${res.removed_count} registros eliminados).`);
         renderMineroPersonal(container);
       } catch (err) {
         notify(err.message, 'error');
