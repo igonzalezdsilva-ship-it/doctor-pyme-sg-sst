@@ -629,10 +629,14 @@ export async function renderSuperAdminCompanies(container) {
     return;
   }
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando consola Super Admin de Empresas y Planes...</div></div>`;
+  const renderSeq = (container._saRenderSeq = (container._saRenderSeq || 0) + 1);
+  if (!container.querySelector('.saas-root, .ma-root, .ma-topbar')) {
+    container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando consola Super Admin de Empresas y Planes...</div></div>`;
+  }
 
   try {
     const data = await saasFetch('/admin/companies');
+    if (container._saRenderSeq !== renderSeq) return;
     renderView(container, data);
   } catch (err) {
     container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Error cargando empresas: ${esc(err.message)}</div></div>`;

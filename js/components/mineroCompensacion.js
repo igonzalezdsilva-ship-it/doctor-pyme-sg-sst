@@ -172,7 +172,7 @@ function resolveTenant(container, renderCb) {
   if (activeId === 'todas') {
     const licensed = empresas.filter((e) => e && e.has_mining_license === true);
     if (licensed.length === 1) {
-      store.setEmpresaActivaId(licensed[0].id);
+      store.setEmpresaActivaId(licensed[0].id, { silent: true });
       if (typeof window.actualizarSelectorCabecera === 'function') window.actualizarSelectorCabecera();
       return licensed[0];
     }
@@ -195,7 +195,7 @@ function resolveTenant(container, renderCb) {
     `;
     container.querySelectorAll('[data-pick-tenant]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        store.setEmpresaActivaId(btn.getAttribute('data-pick-tenant'));
+        store.setEmpresaActivaId(btn.getAttribute('data-pick-tenant'), { silent: true });
         if (typeof window.actualizarSelectorCabecera === 'function') window.actualizarSelectorCabecera();
         renderCb(container);
       });
@@ -1469,10 +1469,14 @@ export async function renderMineroCompensacion(container) {
   const tenant = resolveTenant(container, renderMineroCompensacion);
   if (!tenant) return;
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo de Compensación Ambiental...</div></div>`;
+  const renderSeq = (container._mcRenderSeq = (container._mcRenderSeq || 0) + 1);
+  if (!container.querySelector('.ma-root, .mc-root, .ma-topbar')) {
+    container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo de Compensación Ambiental...</div></div>`;
+  }
 
   try {
     const data = await apiFetch(tenant.id, '/compensacion');
+    if (container._mcRenderSeq !== renderSeq) return;
     lastDashboardData = data;
     renderDashboardView(container, tenant, data);
   } catch (err) {

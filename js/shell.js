@@ -134,7 +134,11 @@ function renderCrumbs(hash) {
   if (empresa && empresa.razonSocial) parts.push(`<span class="hide-mobile">${esc(empresa.razonSocial)}</span><span class="sep hide-mobile">/</span>`);
   if (found && found.group.label) parts.push(`<span class="hide-mobile">${esc(found.group.label)}</span><span class="sep hide-mobile">/</span>`);
   parts.push(`<strong>${esc(found ? found.item.title : 'Panel principal')}</strong>`);
-  el.innerHTML = parts.join('');
+  const nextHtml = parts.join('');
+  if (el._lastHtml !== nextHtml) {
+    el.innerHTML = nextHtml;
+    el._lastHtml = nextHtml;
+  }
 }
 
 // ------------------------------------------------------------ Tenant switcher
@@ -173,6 +177,9 @@ function fmtNit(nit) {
 function renderTenantSwitcher() {
   const wrap = document.getElementById('tenant-switcher');
   if (!wrap) return;
+  // No destruir el popup de cambio de empresa si el usuario lo tiene abierto
+  if (wrap.querySelector('#tenant-pop.is-open')) return;
+
   const esSuper = auth.isSuperAdmin();
   const esConsultor = auth.isConsultor ? auth.isConsultor() : false;
   const empresas = store.getEmpresas();
@@ -183,9 +190,13 @@ function renderTenantSwitcher() {
   const name = activa ? activa.razonSocial : (esSuper ? 'Todas las empresas' : (empresas[0]?.razonSocial || 'Sin empresa asignada'));
   const sub = activa ? `NIT ${fmtNit(activa.nit)}` : (esSuper ? `${empresas.length} empresas · panel global` : '');
   const chipName = document.getElementById('shell-tenant-chip-name');
-  if (chipName) chipName.textContent = name;
+  if (chipName && chipName.textContent !== name) chipName.textContent = name;
   const chip = document.getElementById('shell-tenant-chip');
   if (chip) chip.classList.toggle('hidden', !canSwitch);
+
+  const sig = `${esSuper}|${esConsultor}|${canSwitch}|${activaId}|${name}|${sub}|${modeLabel()}`;
+  if (wrap._lastSig === sig) return;
+  wrap._lastSig = sig;
 
   wrap.innerHTML = `
     <button type="button" id="tenant-btn" class="tenant-btn" ${canSwitch ? 'aria-haspopup="listbox" aria-expanded="false"' : 'disabled'} aria-label="Empresa activa: ${esc(name)}">
@@ -318,12 +329,16 @@ function renderBottomNav(hash) {
       : { href: '#plan-trabajo', label: 'Plan', icon: 'listChecks' },
     { href: '#portal-trabajador', label: 'Personas', icon: 'user' }
   ];
-  bar.innerHTML = items.map((i) => `
+  const nextHtml = items.map((i) => `
     <a href="${i.href}" ${hash === i.href ? 'aria-current="page"' : ''}>${svg(i.icon)}<span>${esc(i.label)}</span></a>
   `).join('') + `
     <button type="button" id="bottom-nav-more" aria-label="Abrir menú completo" aria-controls="app-sidebar">${svg('ellipsis')}<span>Más</span></button>
   `;
-  bar.querySelector('#bottom-nav-more').addEventListener('click', () => openDrawer());
+  if (bar._lastHtml !== nextHtml) {
+    bar.innerHTML = nextHtml;
+    bar._lastHtml = nextHtml;
+    bar.querySelector('#bottom-nav-more').addEventListener('click', () => openDrawer());
+  }
 }
 
 // -------------------------------------------------------------------- Drawer

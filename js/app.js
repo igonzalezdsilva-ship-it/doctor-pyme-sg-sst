@@ -96,7 +96,30 @@ function mostrarErrorEnPantalla(err) {
   }
 }
 
-function router() {
+const SERVER_AUTHORITATIVE_ROUTES = new Set([
+  '#minero-ambiental',
+  '#minero-ambiental/explotacion',
+  '#minero-ambiental/personal',
+  '#minero-ambiental/contable',
+  '#minero-ambiental/respel',
+  '#minero-ambiental/compensacion',
+  '#super-admin-empresas',
+  '#usuarios-empresa'
+]);
+
+let routerDebounceTimer = null;
+let lastRouteRenderState = {
+  hash: null,
+  companyId: null,
+  year: null,
+  miningLicensed: null
+};
+
+function router(opts = {}) {
+  if (routerDebounceTimer) {
+    clearTimeout(routerDebounceTimer);
+    routerDebounceTimer = null;
+  }
   if (!auth.isAuthenticated()) return;
 
   let hash = window.location.hash || '#dashboard';
@@ -141,12 +164,35 @@ function router() {
     showMustChangePasswordModal(() => router());
   }
 
+  const preCompanyId = store.getEmpresaActivaId();
+  const preYear = store.getAnioActivo();
+  const preEmp = store.getEmpresaActiva();
+  const preMiningLicensed = preEmp ? Boolean(preEmp.has_mining_license) : null;
+
+  // En vistas server-authoritative (Minero Ambiental y consolas SaaS), evitar re-renderizar y
+  // provocar parpadeos ante notificaciones de fondo del store si empresa/vigencia/licencia no cambiaron
+  if (
+    opts.reason === 'store' &&
+    SERVER_AUTHORITATIVE_ROUTES.has(hash) &&
+    lastRouteRenderState.hash === hash &&
+    lastRouteRenderState.companyId === preCompanyId &&
+    lastRouteRenderState.year === preYear &&
+    lastRouteRenderState.miningLicensed === preMiningLicensed
+  ) {
+    return;
+  }
+
+  const isRouteChange = hash !== lastRouteRenderState.hash;
+
   // Protección de Rutas (Route Guard: Plan de Empresa ∩ Permisos del Usuario)
   const routeCheck = checkRouteAccess(hash);
   if (!routeCheck.allowed) {
     renderRestrictedAccessScreen(document.getElementById('main-content'), routeCheck);
-    document.getElementById('shell-main')?.scrollTo(0, 0);
-    window.scrollTo(0, 0);
+    lastRouteRenderState = { hash, companyId: preCompanyId, year: preYear, miningLicensed: preMiningLicensed };
+    if (isRouteChange && !opts.preserveScroll) {
+      document.getElementById('shell-main')?.scrollTo(0, 0);
+      window.scrollTo(0, 0);
+    }
     return;
   }
 
@@ -165,8 +211,19 @@ function router() {
     console.error("Error al ejecutar renderFn:", err);
     mostrarErrorEnPantalla(err);
   }
-  document.getElementById('shell-main')?.scrollTo(0, 0);
-  window.scrollTo(0, 0);
+
+  const postEmp = store.getEmpresaActiva();
+  lastRouteRenderState = {
+    hash,
+    companyId: store.getEmpresaActivaId(),
+    year: store.getAnioActivo(),
+    miningLicensed: postEmp ? Boolean(postEmp.has_mining_license) : null
+  };
+
+  if (isRouteChange && !opts.preserveScroll) {
+    document.getElementById('shell-main')?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+  }
 }
 
 // Selector de Empresa en la Cabecera y Controles de Permisos RBAC
@@ -180,11 +237,12 @@ export function actualizarSelectorCabecera() {
   const activaId = store.getEmpresaActivaId();
   const puedeSeleccionarEmpresa = esSuperAdmin || (esConsultor && empresas.length > 1);
 
+  let nextCompanyOptionsHtml = '';
   if (esSuperAdmin) {
     select.disabled = false;
     select.classList.remove('cursor-default', 'opacity-95');
     select.classList.add('cursor-pointer');
-    select.innerHTML = `
+    nextCompanyOptionsHtml = `
       <option value="todas" ${activaId === 'todas' ? 'selected' : ''}>Todas las empresas (panel global)</option>
       ${empresas.map(e => `
         <option value="${e.id}" ${activaId === e.id ? 'selected' : ''}>
@@ -197,7 +255,7 @@ export function actualizarSelectorCabecera() {
     select.disabled = false;
     select.classList.remove('cursor-default', 'opacity-95');
     select.classList.add('cursor-pointer');
-    select.innerHTML = empresas.map(e => `
+    nextCompanyOptionsHtml = empresas.map(e => `
       <option value="${e.id}" ${activaId === e.id ? 'selected' : ''}>
         ${e.razonSocial} · NIT ${e.nit || 'sin NIT'}
       </option>
@@ -207,13 +265,17 @@ export function actualizarSelectorCabecera() {
     select.disabled = true;
     select.classList.remove('cursor-pointer');
     select.classList.add('cursor-default', 'opacity-95');
-    select.innerHTML = empresas.length > 0
+    nextCompanyOptionsHtml = empresas.length > 0
       ? empresas.map(e => `
           <option value="${e.id}" ${activaId === e.id || empresas.length === 1 ? 'selected' : ''}>
             ${e.razonSocial} · NIT ${e.nit || 'sin NIT'}
           </option>
         `).join('')
       : `<option value="">Sin empresa asignada</option>`;
+  }
+  if (select._lastHtml !== nextCompanyOptionsHtml) {
+    select.innerHTML = nextCompanyOptionsHtml;
+    select._lastHtml = nextCompanyOptionsHtml;
   }
 
   // Ocultar/mostrar controles exclusivos de Super Administrador en Cabecera y Sidebar
@@ -224,15 +286,22 @@ export function actualizarSelectorCabecera() {
 
   const sidebarLinkEmpresas = document.querySelector('aside a.nav-link[href="#empresas"]');
   if (sidebarLinkEmpresas) {
-    const svgIcon = sidebarLinkEmpresas.querySelector('svg');
     const labelTitle = esSuperAdmin ? 'Empresas clientes' : 'Perfil de empresa';
-    sidebarLinkEmpresas.setAttribute('data-title', labelTitle);
-    sidebarLinkEmpresas.innerHTML = '';
-    if (svgIcon) sidebarLinkEmpresas.appendChild(svgIcon);
-    const spanText = document.createElement('span');
-    spanText.className = 'sidebar-text truncate';
-    spanText.textContent = labelTitle;
-    sidebarLinkEmpresas.appendChild(spanText);
+    if (sidebarLinkEmpresas.getAttribute('data-title') !== labelTitle) {
+      sidebarLinkEmpresas.setAttribute('data-title', labelTitle);
+      const existingSpan = sidebarLinkEmpresas.querySelector('.sidebar-text');
+      if (existingSpan) {
+        existingSpan.textContent = labelTitle;
+      } else {
+        const svgIcon = sidebarLinkEmpresas.querySelector('svg');
+        sidebarLinkEmpresas.innerHTML = '';
+        if (svgIcon) sidebarLinkEmpresas.appendChild(svgIcon);
+        const spanText = document.createElement('span');
+        spanText.className = 'sidebar-text truncate';
+        spanText.textContent = labelTitle;
+        sidebarLinkEmpresas.appendChild(spanText);
+      }
+    }
   }
 
   const sidebarLinkRepoBase = document.querySelector('aside a.nav-link[href="#repositorio-base"]');
@@ -264,13 +333,16 @@ export function actualizarSelectorCabecera() {
     btnBackup.parentElement.classList.toggle('hidden', !esSuperAdmin);
   }
 
-  // Reflejar Logotipo Oficial de la Empresa Activa en la barra superior
+  // Reflejar Logotipo Oficial de la Empresa Activa en la barra superior (sin re-asignar src si no cambió)
   const logoContainer = document.getElementById('header-company-logo-container');
   const logoImg = document.getElementById('header-company-logo-img');
   const empActiva = store.getEmpresaActiva();
   if (logoContainer && logoImg) {
     if (empActiva && empActiva.logoUrl) {
-      logoImg.src = empActiva.logoUrl;
+      if (logoImg.getAttribute('data-logo-url') !== empActiva.logoUrl) {
+        logoImg.src = empActiva.logoUrl;
+        logoImg.setAttribute('data-logo-url', empActiva.logoUrl);
+      }
       logoImg.title = `${empActiva.razonSocial} • Rep. Legal: ${empActiva.representanteLegal || 'No especificado'}`;
       logoContainer.classList.remove('hidden');
     } else {
@@ -293,11 +365,15 @@ export function actualizarSelectorAnioCabecera() {
   const anios = store.getAniosDisponibles();
   const anioActivo = store.getAnioActivo();
 
-  select.innerHTML = anios.map(a => `
+  const nextHtml = anios.map(a => `
     <option value="${a}" ${anioActivo === a ? 'selected' : ''}>
       ${a}
     </option>
   `).join('');
+  if (select._lastHtml !== nextHtml) {
+    select.innerHTML = nextHtml;
+    select._lastHtml = nextHtml;
+  }
 }
 
 window.actualizarSelectorAnioCabecera = actualizarSelectorAnioCabecera;
@@ -307,23 +383,23 @@ window.cambiarEmpresaActiva = function(id) {
   if (auth.isWorker() && document.body.classList.contains('mobile-app-mode')) {
     const user = auth.getUser();
     if (user?.empresaId) {
-      store.setEmpresaActivaId(user.empresaId);
+      store.setEmpresaActivaId(user.empresaId, { silent: true });
     }
     return;
   }
-  store.setEmpresaActivaId(id);
+  store.setEmpresaActivaId(id, { silent: true });
   invalidateAccessCache();
   loadEffectiveAccess(id, true).finally(() => {
     actualizarSelectorCabecera();
-    router();
+    router({ reason: 'company_switch' });
   });
 };
 
 window.cambiarAnioActivo = function(anio) {
-  store.setAnioActivo(anio);
+  store.setAnioActivo(anio, { silent: true });
   actualizarSelectorAnioCabecera();
   window.mostrarNotificacion(`Vigencia cambiada al Año ${anio}`);
-  router();
+  router({ reason: 'year_switch' });
 };
 
 // Modal interactivo para aperturar nueva vigencia anual
@@ -629,17 +705,20 @@ async function initApp() {
     }
   });
 
-  window.addEventListener('hashchange', router);
+  window.addEventListener('hashchange', () => router({ reason: 'hashchange' }));
 
-  // Suscribirse a cambios del store para re-renderizado reactivo inteligente
-  let routerDebounceTimer = null;
+  // Suscribirse a cambios del store para re-renderizado reactivo inteligente sin parpadeos
   store.subscribe(() => {
     actualizarSelectorCabecera();
 
-    // Si el usuario está interactuando activamente con un formulario, input o modal, no interrumpir con re-renderizado
+    // Si el usuario está interactuando activamente con un formulario, input, drawer o modal, no interrumpir con re-renderizado
     const activeEl = document.activeElement;
     const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable);
-    const isModalOpen = document.querySelector('#modal-empresa:not(.hidden), #modal-riesgo:not(.hidden), #modal-pat:not(.hidden), #modal-accidente:not(.hidden), #modal-doc-vincular:not(.hidden), #modal-visor-documento:not(.hidden), #modal-visor-diagrama:not(.hidden)');
+    const isModalOpen = document.querySelector(
+      '.ma-drawer-backdrop, #tenant-pop.is-open, #shell-actions-menu.is-open, #modal-nuevo-anio-sst, #modal-diagnostico-almacenamiento, ' +
+      '#modal-empresa:not(.hidden), #modal-riesgo:not(.hidden), #modal-pat:not(.hidden), #modal-accidente:not(.hidden), ' +
+      '#modal-doc-vincular:not(.hidden), #modal-visor-documento:not(.hidden), #modal-visor-diagrama:not(.hidden), [role="dialog"]:not(.hidden):not(.tenant-pop)'
+    );
 
     if (isTyping || isModalOpen) {
       return;
@@ -647,29 +726,19 @@ async function initApp() {
 
     if (routerDebounceTimer) clearTimeout(routerDebounceTimer);
     routerDebounceTimer = setTimeout(() => {
-      router();
+      routerDebounceTimer = null;
+      router({ preserveScroll: true, reason: 'store' });
     }, 200);
   });
 
-  // Render inicial inmediato para interactividad instantánea sin retrasos
-  loadEffectiveAccess(null, false);
-  actualizarSelectorCabecera();
-  router();
-
-  // Asegurar que la información física de disco y permisos efectivos se descarguen y sincronicen
-  try {
-    await store.sincronizarConServidorFisico();
-  } catch (e) {
-    console.warn("Inicio offline con almacenamiento local:", e);
-  }
-
+  // Cargar permisos efectivos y ejecutar un único render inicial limpio (store ya fue sincronizado al inicio de initApp)
   await loadEffectiveAccess(null, true);
   if (routerDebounceTimer) {
     clearTimeout(routerDebounceTimer);
     routerDebounceTimer = null;
   }
   actualizarSelectorCabecera();
-  router();
+  router({ reason: 'init' });
 }
 
 // Modal Diagnóstico de Almacenamiento Seguro y Trazabilidad (Decreto 1072)

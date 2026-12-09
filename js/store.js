@@ -905,9 +905,13 @@ class Store {
     this.lastSaved = new Date();
     this.serverSynced = false;
     this.syncState = 'syncing';
-    this.pendingSync = false;
+    this.pendingSync = storage.getItem('DOCTOR_PYME_PENDING_SYNC_V1') === 'true';
     this._syncInFlight = false;
+    this._syncPromise = null;
+    this._saveInFlight = false;
+    this._isDemoFallbackData = false;
     this._lastSyncCompletedAt = 0;
+    this._lastKnownServerUpdatedAt = null;
     setEvidenceStoreRef(this);
     this.init();
     this.sincronizarConServidorFisico();
@@ -942,16 +946,19 @@ class Store {
   init() {
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw) {
-      this.resetearDatosDemo();
+      this._isDemoFallbackData = true;
+      this.resetearDatosDemo({ persistToServer: false });
       this.intentarRecuperarDeIndexedDB();
     } else {
       try {
         this.data = JSON.parse(raw);
         if (!this.data || !Array.isArray(this.data.empresas)) {
           this.guardarCopiaEmergencia(raw);
-          this.resetearDatosDemo();
+          this._isDemoFallbackData = true;
+          this.resetearDatosDemo({ persistToServer: false });
           this.intentarRecuperarDeIndexedDB();
         } else {
+          this._isDemoFallbackData = false;
           // Garantizar integridad estructural de todas las colecciones sin forzar duplicados demo
           if (!Array.isArray(this.data.matriz)) this.data.matriz = [];
           if (!Array.isArray(this.data.planTrabajo)) this.data.planTrabajo = [];
@@ -1236,7 +1243,8 @@ class Store {
       } catch (e) {
         console.error("Error al parsear datos de almacenamiento local", e);
         this.guardarCopiaEmergencia(raw);
-        this.resetearDatosDemo();
+        this._isDemoFallbackData = true;
+        this.resetearDatosDemo({ persistToServer: false });
         this.intentarRecuperarDeIndexedDB();
       }
     }
@@ -1254,6 +1262,7 @@ class Store {
 
   saveToStorage() {
     this.lastSaved = new Date();
+    this._isDemoFallbackData = false;
     if (this.data) {
       this.data.updatedAt = this.lastSaved.toISOString();
     }
@@ -1268,6 +1277,8 @@ class Store {
       this.notify();
       return;
     }
+    this.pendingSync = true;
+    try { storage.setItem('DOCTOR_PYME_PENDING_SYNC_V1', 'true'); } catch {}
     try {
       storage.setItem(STORAGE_KEY, JSON.stringify(this.data));
       if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
@@ -1424,13 +1435,35 @@ class Store {
     return this.serverSynced;
   }
 
+  _serializeContentOnly(obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    try {
+      const copy = { ...obj };
+      delete copy.updatedAt;
+      return JSON.stringify(copy);
+    } catch {
+      return '';
+    }
+  }
+
   async sincronizarConServidorFisico(forcePush = false) {
-    if (typeof fetch === 'undefined' || this._syncInFlight) return;
+    if (typeof fetch === 'undefined') return;
+    // No competir con un guardado local en curso o recién encolado
+    if (!forcePush && (this._saveInFlight || this._saveTimeout)) return;
+    if (this._syncPromise) {
+      if (forcePush) {
+        await this._syncPromise;
+        return this.sincronizarConServidorFisico(true);
+      }
+      return this._syncPromise;
+    }
+
     this._syncInFlight = true;
+    const runSync = async () => {
     const wasAlreadySynced = this.serverSynced;
-    let prevSerialized = null;
+    let prevContentSig = null;
     if (wasAlreadySynced && this.data) {
-      try { prevSerialized = JSON.stringify(this.data); } catch {}
+      prevContentSig = this._serializeContentOnly(this.data);
     }
     this.syncState = 'syncing';
     if (!wasAlreadySynced || forcePush) {
@@ -1442,9 +1475,39 @@ class Store {
       if (resp.ok) {
         const serverData = await resp.json();
         if (serverData && Array.isArray(serverData.empresas) && serverData.empresas.length > 0) {
-          // Motor Bidireccional Anti-Wipe: fusiona cambios locales pendientes con el servidor central
-          const { merged, needsPush } = this.mergeLocalAndServerData(this.data, serverData);
-          console.log("✓ Sincronizado bidireccionalmente con Servidor Central (Anti-Wipe)", { needsPush });
+          const hasUnsavedLocalChanges = Boolean(
+            (this.pendingSync || storage.getItem('DOCTOR_PYME_PENDING_SYNC_V1') === 'true') &&
+            !this._isDemoFallbackData
+          );
+
+          // Fast-path cero parpadeo: si el servidor sigue en el mismo updatedAt que nuestra última sincronización o nuestro propio guardado, no mutar ni re-renderizar nada
+          if (
+            wasAlreadySynced &&
+            !hasUnsavedLocalChanges &&
+            !forcePush &&
+            serverData.updatedAt &&
+            this._lastKnownServerUpdatedAt &&
+            serverData.updatedAt === this._lastKnownServerUpdatedAt
+          ) {
+            this.serverSynced = true;
+            this.syncState = 'synced';
+            this._lastSyncCompletedAt = Date.now();
+            this.notifySaveStatus({
+              status: 'ok',
+              serverSynced: true,
+              timestamp: this.lastSaved,
+              source: 'servidor_central'
+            });
+            return;
+          }
+
+          const { merged, needsPush } = (hasUnsavedLocalChanges || forcePush)
+            ? this.mergeLocalAndServerData(this._isDemoFallbackData ? null : this.data, serverData)
+            : { merged: JSON.parse(JSON.stringify(serverData)), needsPush: false };
+          this._isDemoFallbackData = false;
+          if (serverData.updatedAt) {
+            this._lastKnownServerUpdatedAt = serverData.updatedAt;
+          }
           this.data = merged;
           this.serverSynced = true;
           this.syncState = 'synced';
@@ -1629,10 +1692,9 @@ class Store {
           // Respaldar evaluaciones en ambas identidades de Ladrillos Ochoa
           this.data.evaluaciones['emp-004'] = this.data.evaluaciones[ID_OCHOA];
 
-          // Detectar si realmente hubo cambios frente al estado ya renderizado para evitar parpadeos en pantalla
-          let nextSerialized = null;
-          try { nextSerialized = JSON.stringify(this.data); } catch {}
-          const dataChanged = !wasAlreadySynced || prevSerialized === null || prevSerialized !== nextSerialized;
+          // Detectar si realmente hubo cambios de contenido (ignorando updatedAt volátil) para evitar parpadeos en pantalla
+          const nextContentSig = this._serializeContentOnly(this.data);
+          const dataChanged = !wasAlreadySynced || !prevContentSig || prevContentSig !== nextContentSig;
 
           // Auto-hidratar IndexedDB solo en primera sincronización o cuando existan cambios reales
           if (dataChanged && typeof evidenceDB !== 'undefined' && evidenceDB.autoHidratarDesdeServidor) {
@@ -1668,14 +1730,17 @@ class Store {
 
           if (dataChanged) {
             try {
-              storage.setItem(STORAGE_KEY, nextSerialized || JSON.stringify(this.data));
+              storage.setItem(STORAGE_KEY, JSON.stringify(this.data));
               if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
                 evidenceDB.guardarSnapshot(this.data).catch(() => {});
               }
             } catch {}
           }
 
-          this.pendingSync = false;
+          if (!needsPush && !forcePush) {
+            this.pendingSync = false;
+            try { storage.removeItem('DOCTOR_PYME_PENDING_SYNC_V1'); } catch {}
+          }
           this._lastSyncCompletedAt = Date.now();
           if (dataChanged) {
             this.notify();
@@ -1704,9 +1769,14 @@ class Store {
       this.pendingSync = true;
       this._bloqueoGuardado = false;
       this.notifySaveStatus({ status: 'offline', serverSynced: false, timestamp: this.lastSaved });
-    } finally {
-      this._syncInFlight = false;
     }
+    };
+
+    this._syncPromise = runSync().finally(() => {
+      this._syncInFlight = false;
+      this._syncPromise = null;
+    });
+    return this._syncPromise;
   }
 
   enviarAlServidorFisico(forceImmediate = false) {
@@ -1717,6 +1787,8 @@ class Store {
     if (this._saveTimeout) clearTimeout(this._saveTimeout);
 
     const ejecutarEnvio = async () => {
+      this._saveTimeout = null;
+      this._saveInFlight = true;
       try {
         if (!this.data) return;
         // Evitar que una sesión fresca en blanco sin sincronizar sobreescriba el servidor
@@ -1755,9 +1827,15 @@ class Store {
         });
         if (resp.ok) {
           const resJson = await resp.json();
+          if (resJson.timestamp) {
+            this._lastKnownServerUpdatedAt = resJson.timestamp;
+            if (this.data) this.data.updatedAt = resJson.timestamp;
+          }
           this.serverSynced = true;
           this.syncState = 'synced';
           this.pendingSync = false;
+          this._lastSyncCompletedAt = Date.now();
+          try { storage.removeItem('DOCTOR_PYME_PENDING_SYNC_V1'); } catch {}
           this.lastSaved = new Date(resJson.timestamp || Date.now());
           this.notifySaveStatus({
             status: 'ok',
@@ -1778,6 +1856,8 @@ class Store {
         this.pendingSync = true;
         this.notifySaveStatus({ status: 'offline', serverSynced: false, timestamp: this.lastSaved });
         console.warn("Servidor físico desconectado, datos preservados en almacenamiento local:", e);
+      } finally {
+        this._saveInFlight = false;
       }
     };
 
@@ -2270,7 +2350,7 @@ class Store {
     return this.empresaActivaId;
   }
 
-  setEmpresaActivaId(id) {
+  setEmpresaActivaId(id, opts = {}) {
     const lockedId = this.getSessionTenantLock();
     let targetId = lockedId ? lockedId : id;
     if (!this.isSuperAdminSession() && !lockedId) {
@@ -2279,9 +2359,12 @@ class Store {
         targetId = allowed[0];
       }
     }
+    const changed = this.empresaActivaId !== targetId;
     this.empresaActivaId = targetId;
     storage.setItem(ACTIVE_COMPANY_KEY, targetId);
-    this.notify();
+    if (changed && !(opts && opts.silent)) {
+      this.notify();
+    }
   }
 
   getEmpresaActiva() {
@@ -2690,12 +2773,15 @@ class Store {
     return this.anioActivo || ANIO_BASE_INICIAL;
   }
 
-  setAnioActivo(anio) {
+  setAnioActivo(anio, opts = {}) {
     if (!anio) return;
     const strAnio = String(anio).trim();
+    const changed = this.anioActivo !== strAnio;
     this.anioActivo = strAnio;
     storage.setItem(ACTIVE_YEAR_KEY, strAnio);
-    this.notify();
+    if (changed && !(opts && opts.silent)) {
+      this.notify();
+    }
   }
 
   getAniosDisponibles(companyId = null) {
@@ -6866,7 +6952,7 @@ class Store {
     this.saveToStorage();
   }
 
-  resetearDatosDemo() {
+  resetearDatosDemo(opts = {}) {
     this.data = {
       empresas: [...EMPRESAS_DEMO],
       matriz: [...MATRIZ_RIESGOS_DEMO],
@@ -6892,7 +6978,9 @@ class Store {
     };
     this.empresaActivaId = "emp-1790438946268";
     storage.setItem(ACTIVE_COMPANY_KEY, "emp-1790438946268");
-    this.saveToStorage();
+    if (opts.persistToServer !== false) {
+      this.saveToStorage();
+    }
   }
 }
 

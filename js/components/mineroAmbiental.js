@@ -153,7 +153,7 @@ function resolveTenantForModule(container, renderCb) {
   if (activeId === 'todas') {
     const licensed = empresas.filter((e) => e && e.has_mining_license === true);
     if (licensed.length === 1) {
-      store.setEmpresaActivaId(licensed[0].id);
+      store.setEmpresaActivaId(licensed[0].id, { silent: true });
       if (typeof window.actualizarSelectorCabecera === 'function') window.actualizarSelectorCabecera();
       return licensed[0];
     }
@@ -176,7 +176,7 @@ function resolveTenantForModule(container, renderCb) {
     `;
     container.querySelectorAll('[data-pick-tenant]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        store.setEmpresaActivaId(btn.getAttribute('data-pick-tenant'));
+        store.setEmpresaActivaId(btn.getAttribute('data-pick-tenant'), { silent: true });
         if (typeof window.actualizarSelectorCabecera === 'function') window.actualizarSelectorCabecera();
         renderCb(container);
       });
@@ -281,7 +281,7 @@ function renderWorkspaceHeader({ sectionKey, title, subtitle, tenant, overview, 
     bind(rootEl) {
       rootEl.querySelector('#ma-year-select')?.addEventListener('change', (e) => {
         state.year = parseInt(e.target.value, 10);
-        if (store.setAnioActivo) store.setAnioActivo(String(state.year));
+        if (store.setAnioActivo) store.setAnioActivo(String(state.year), { silent: true });
         if (typeof window.actualizarSelectorAnioCabecera === 'function') window.actualizarSelectorAnioCabecera();
         onChangePeriod();
       });
@@ -329,6 +329,18 @@ function openDrawer({ id, title, bodyHtml, footerHtml, onBind }) {
   return { backdrop, close };
 }
 
+function beginMineroAsyncRender(container, sectionName, loadingText) {
+  const seq = (container._maRenderSeq = (container._maRenderSeq || 0) + 1);
+  const existing = container.querySelector('.ma-root');
+  if (!existing) {
+    container.innerHTML = `<div class="ma-panel"><div class="ma-empty">${loadingText}</div></div>`;
+  } else {
+    existing.style.transition = 'opacity 120ms ease';
+    existing.style.opacity = '0.65';
+  }
+  return seq;
+}
+
 // =============================================================================
 // MENÚ 1: EXPLOTACIÓN (PRODUCCIÓN MINERA Y FBM HOJAS C.1 / B.6)
 // =============================================================================
@@ -337,13 +349,14 @@ export async function renderMineroExplotacion(container) {
   if (!tenant) return;
   const year = getActiveYear();
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo de Explotación...</div></div>`;
+  const renderSeq = beginMineroAsyncRender(container, 'explotacion', 'Cargando módulo de Explotación...');
 
   try {
     const [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/explotacion`)
     ]);
+    if (container._maRenderSeq !== renderSeq) return;
 
     const current = data.months.find((m) => m.period_month === state.month) || data.months[0];
     const mTotal = Number(current.total_raw_clay_tons || 0);
@@ -407,7 +420,7 @@ export async function renderMineroExplotacion(container) {
     }).join('');
 
     container.innerHTML = `
-      <div class="ma-root">
+      <div class="ma-root" data-ma-section="explotacion">
         ${header.html}
 
         <div class="ma-kpi-grid">
@@ -637,13 +650,14 @@ export async function renderMineroPersonal(container) {
   if (!tenant) return;
   const year = getActiveYear();
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo de Personal...</div></div>`;
+  const renderSeq = beginMineroAsyncRender(container, 'personal', 'Cargando módulo de Personal...');
 
   try {
     const [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/personal/${state.month}`)
     ]);
+    if (container._maRenderSeq !== renderSeq) return;
 
     const header = renderWorkspaceHeader({
       sectionKey: 'personal',
@@ -667,7 +681,7 @@ export async function renderMineroPersonal(container) {
     const absLabels = Object.fromEntries(ABSENCE_TYPES);
 
     container.innerHTML = `
-      <div class="ma-root">
+      <div class="ma-root" data-ma-section="personal">
         ${header.html}
 
         <div class="ma-kpi-grid">
@@ -1020,13 +1034,14 @@ export async function renderMineroContable(container) {
   const categories = block === 'SST' ? SST_CATEGORIES : RECURSOS_CATEGORIES;
   const catLabelMap = Object.fromEntries([...RECURSOS_CATEGORIES, ...SST_CATEGORIES].map((c) => [c.code, c.label]));
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo Contable...</div></div>`;
+  const renderSeq = beginMineroAsyncRender(container, 'contable', 'Cargando módulo Contable...');
 
   try {
     const [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/contable?month=${state.month}&block=${block}`)
     ]);
+    if (container._maRenderSeq !== renderSeq) return;
 
     const header = renderWorkspaceHeader({
       sectionKey: 'contable',
@@ -1038,7 +1053,7 @@ export async function renderMineroContable(container) {
     });
 
     container.innerHTML = `
-      <div class="ma-root">
+      <div class="ma-root" data-ma-section="contable">
         ${header.html}
 
         <div class="ma-kpi-grid">
@@ -1297,13 +1312,14 @@ export async function renderMineroRespel(container) {
   if (!tenant) return;
   const year = getActiveYear();
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando módulo RESPEL...</div></div>`;
+  const renderSeq = beginMineroAsyncRender(container, 'respel', 'Cargando módulo RESPEL...');
 
   try {
     const [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/respel?month=${state.month}`)
     ]);
+    if (container._maRenderSeq !== renderSeq) return;
 
     const header = renderWorkspaceHeader({
       sectionKey: 'respel',
@@ -1466,7 +1482,7 @@ export async function renderMineroRespel(container) {
     `;
 
     container.innerHTML = `
-      <div class="ma-root">
+      <div class="ma-root" data-ma-section="respel">
         ${header.html}
 
         <div class="ma-kpi-grid">

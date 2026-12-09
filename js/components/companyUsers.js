@@ -106,7 +106,7 @@ function resolveActiveCompany(container, renderCb) {
       b.addEventListener('click', () => {
         const cid = b.getAttribute('data-pick-comp');
         if (typeof window.cambiarEmpresaActiva === 'function') window.cambiarEmpresaActiva(cid);
-        else { store.setEmpresaActivaId(cid); renderCb(container); }
+        else { store.setEmpresaActivaId(cid, { silent: true }); renderCb(container); }
       });
     });
     return null;
@@ -651,10 +651,14 @@ export async function renderCompanyUsers(container) {
   const company = resolveActiveCompany(container, renderCompanyUsers);
   if (!company) return;
 
-  container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando usuarios y permisos de ${esc(company.razonSocial)}...</div></div>`;
+  const renderSeq = (container._cuRenderSeq = (container._cuRenderSeq || 0) + 1);
+  if (!container.querySelector('.saas-root, .ma-root, .ma-topbar')) {
+    container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Cargando usuarios y permisos de ${esc(company.razonSocial)}...</div></div>`;
+  }
 
   try {
     const data = await saasFetch(`/companies/${encodeURIComponent(company.id)}/users`);
+    if (container._cuRenderSeq !== renderSeq) return;
     renderCompanyUsersView(container, data);
   } catch (err) {
     container.innerHTML = `<div class="ma-panel"><div class="ma-empty">Error cargando usuarios: ${esc(err.message)}</div></div>`;
