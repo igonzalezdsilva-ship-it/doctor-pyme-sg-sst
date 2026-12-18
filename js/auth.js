@@ -705,10 +705,14 @@ class Auth {
 
         <div class="sm:mx-auto sm:w-full sm:max-w-md relative z-10 px-4 sm:px-0">
           
-          <!-- Logotipo Oficial Doctor Pyme -->
+          <!-- Logotipo Oficial Dr. SST (Chakana Andina) -->
           <div class="flex flex-col items-center">
-            <div class="bg-white p-3 rounded-2xl shadow-2xl border border-teal-500/20 mb-2 flex items-center justify-center max-w-[280px]">
-              <img src="./assets/logo-horizontal.png" alt="Doctor Pyme - El Médico de tu Negocio" class="h-14 sm:h-16 w-auto object-contain">
+            <div class="bg-white/95 px-5 py-3 rounded-2xl shadow-2xl border border-teal-500/20 mb-2 flex items-center gap-3">
+              <img src="./favicon.svg?v=2" alt="Dr. SST" width="48" height="48" class="w-12 h-12 rounded-xl object-contain shrink-0">
+              <div class="text-left leading-tight">
+                <div class="text-lg font-extrabold tracking-tight text-slate-900">Dr. SST</div>
+                <div class="text-[11px] font-semibold text-teal-700">Doctor Pyme</div>
+              </div>
             </div>
             <p class="text-xs text-teal-300 font-bold tracking-wider uppercase text-center mt-1">Plataforma Integral SG-SST Colombia</p>
             <p class="text-[10px] text-slate-400 font-medium">Salud, Seguridad y Ambiente • Dec. 1072 & Res. 0312</p>

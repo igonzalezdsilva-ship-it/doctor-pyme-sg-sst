@@ -3,7 +3,7 @@
 // Network-First para el shell y APIs, con fallback offline resistente a ?v=...
 // =============================================================================
 
-const CACHE_NAME = 'doctor-pyme-v3.18';
+const CACHE_NAME = 'doctor-pyme-v3.19';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -25,7 +25,11 @@ const ASSETS_TO_CACHE = [
   './js/components/superAdminCompanies.js',
   './js/components/companyUsers.js',
   './favicon.svg',
+  './favicon.ico',
+  './assets/dr-sst-icon.svg',
   './assets/app-icon.png',
+  './assets/apple-touch-icon.png',
+  './assets/favicon-32.png',
   './assets/logo-horizontal.png',
   './assets/favicon.png',
   './js/auth.js',

@@ -6,11 +6,14 @@
   <title>Doctor Pyme | Plataforma SG-SST Colombia (Decreto 1072 & Res. 0312)</title>
   
   <!-- Favicon y Soporte PWA (Instalable en Móvil y Escritorio) -->
-  <link rel="icon" type="image/png" href="./assets/favicon.png">
-  <link rel="apple-touch-icon" href="./assets/app-icon.png">
-  <link rel="manifest" href="./manifest.json">
-  <link rel="alternate" type="application/manifest+json" href="./manifest.webmanifest">
-  <meta name="theme-color" content="#0d9488">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=2">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png?v=2">
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/favicon.png?v=2">
+  <link rel="shortcut icon" href="./favicon.ico?v=2">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png?v=2">
+  <link rel="manifest" href="./manifest.json?v=2">
+  <link rel="alternate" type="application/manifest+json" href="./manifest.webmanifest?v=2">
+  <meta name="theme-color" content="#0D9488">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Doctor Pyme">
@@ -74,7 +77,7 @@
     <aside id="app-sidebar" class="shell-sidebar no-print" aria-label="Navegación principal">
       <div id="sidebar-header" class="sidebar-header">
         <div id="sidebar-logo-container" class="sidebar-logo-container" title="Doctor Pyme">
-          <img id="sidebar-logo-img" src="./assets/app-icon.png" alt="" width="32" height="32" class="sidebar-logo-img">
+          <img id="sidebar-logo-img" src="./favicon.svg?v=2" alt="Dr. SST" width="32" height="32" class="sidebar-logo-img">
           <span class="sidebar-brand sidebar-text">Doctor Pyme<small>Salud y seguridad en el trabajo</small></span>
         </div>
         <button id="btn-toggle-sidebar" class="icon-btn btn-toggle-sidebar" type="button" aria-label="Contraer menú" title="Contraer / expandir menú">
@@ -202,11 +205,11 @@
   </div>
 
   <!-- SCRIPT PRINCIPAL DE LA APLICACIÓN -->
-  <script type="module" src="./js/app.js?v=10.9"></script>
+  <script type="module" src="./js/app.js?v=10.10"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=3.18').then((reg) => {
+        navigator.serviceWorker.register('./sw.js?v=3.19').then((reg) => {
           console.log('[PWA] Service Worker registrado en scope:', reg.scope);
           reg.update();
         }).catch((err) => {

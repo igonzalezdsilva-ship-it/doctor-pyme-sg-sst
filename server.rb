@@ -1051,9 +1051,13 @@ end
 # Favicon handler
 mount_api(server, '/favicon.ico') do |req, res|
   add_cors_headers(res)
+  fav_ico = File.join(root, 'favicon.ico')
   fav_png = File.join(root, 'assets', 'favicon.png')
   fav_svg = File.join(root, 'favicon.svg')
-  if File.exist?(fav_png)
+  if File.exist?(fav_ico)
+    res['Content-Type'] = 'image/x-icon'
+    res.body = File.binread(fav_ico)
+  elsif File.exist?(fav_png)
     res['Content-Type'] = 'image/png'
     res.body = File.binread(fav_png)
   elsif File.exist?(fav_svg)

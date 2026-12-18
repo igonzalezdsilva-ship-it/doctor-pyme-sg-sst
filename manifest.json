@@ -1,33 +1,39 @@
 {
-  "name": "Doctor Pyme - Portal Trabajador SST",
-  "short_name": "Doctor Pyme",
-  "description": "App Móvil de Gestión de SST para Trabajadores y Operarios conforme al Decreto 1072 de 2015 y Resolución 0312 de 2019",
-  "start_url": "./app.html",
+  "name": "Dr. SST - Doctor Pyme SG-SST",
+  "short_name": "Dr. SST",
+  "description": "Plataforma de Gestión de SST para Empresas y Trabajadores conforme al Decreto 1072 de 2015 y Resolución 0312 de 2019",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#0b1a2d",
-  "theme_color": "#0d9488",
+  "theme_color": "#0D9488",
   "lang": "es-CO",
   "categories": ["business", "productivity"],
   "icons": [
     {
-      "src": "./assets/favicon.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "./assets/app-icon.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "./favicon.svg",
+      "src": "./favicon.svg?v=2",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    },
+    {
+      "src": "./assets/favicon.png?v=2",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/app-icon.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/playstore/icon-512.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
