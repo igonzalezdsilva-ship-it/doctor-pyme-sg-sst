@@ -18,6 +18,43 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Doctor Pyme">
 
+  <!-- Reescritura automática de rutas /api/* y /uploads/* bajo subruta /sst -->
+  <script>
+    (function () {
+      if (typeof window === 'undefined' || !window.location || !window.location.pathname.startsWith('/sst')) return;
+      const origFetch = window.fetch.bind(window);
+      const rewriteUrl = (url) => {
+        if (typeof url === 'string') {
+          if (url.startsWith('/api/') || url.startsWith('/uploads/')) return '/sst' + url;
+          return url;
+        }
+        if (url instanceof URL && url.origin === window.location.origin) {
+          if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) {
+            const next = new URL(url.href);
+            next.pathname = '/sst' + next.pathname;
+            return next;
+          }
+        }
+        return url;
+      };
+      window.fetch = function (input, init) {
+        if (typeof input === 'string' || input instanceof URL) {
+          return origFetch(rewriteUrl(input), init);
+        }
+        if (typeof Request !== 'undefined' && input instanceof Request) {
+          try {
+            const parsed = new URL(input.url);
+            if (parsed.origin === window.location.origin && (parsed.pathname.startsWith('/api/') || parsed.pathname.startsWith('/uploads/'))) {
+              parsed.pathname = '/sst' + parsed.pathname;
+              return origFetch(new Request(parsed.href, input), init);
+            }
+          } catch (_) {}
+        }
+        return origFetch(input, init);
+      };
+    })();
+  </script>
+
   <!-- Motor de Exportación y Descarga de PDF Directo -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 
@@ -102,7 +139,7 @@
 
   <!-- SCRIPT BOOTSTRAP DE LA APLICACIÓN MÓVIL (Versionado v=2.3) -->
   <script type="module">
-    import { auth } from './js/auth.js?v=2.4';
+    import { auth } from './js/auth.js?v=2.5';
     import { store } from './js/store.js?v=2.4';
     import { renderWorkerPortal } from './js/components/workerPortal.js?v=2.4';
 

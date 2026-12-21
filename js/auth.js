@@ -6,6 +6,12 @@ import { store } from './store.js';
 
 const AUTH_KEY = 'DOCTOR_PYME_SESSION_V2';
 
+function getApiPrefix() {
+  return (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst'))
+    ? '/sst'
+    : '';
+}
+
 // Usuarios institucionales
 const USUARIOS_VALIDOS = [
   {
@@ -434,7 +440,7 @@ class Auth {
 
   async workerLogin(nit, cedula, pin) {
     try {
-      const res = await fetch('/api/worker/auth', {
+      const res = await fetch(`${getApiPrefix()}/api/worker/auth`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nit, cedula, pin })
@@ -547,7 +553,7 @@ class Auth {
       return { ok: false, error: 'Acceso denegado (RLS): Un trabajador operativo solo puede acceder a su empresa empleadora.' };
     }
     try {
-      const res = await fetch('/api/auth/switch-tenant', {
+      const res = await fetch(`${getApiPrefix()}/api/auth/switch-tenant`, {
         method: 'POST',
         headers: this.getAuthHeaders(),
         body: JSON.stringify({
@@ -621,7 +627,7 @@ class Auth {
     }
 
     try {
-      const resp = await fetch('/api/auth/login', {
+      const resp = await fetch(`${getApiPrefix()}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: cleanId, password: cleanPass })
