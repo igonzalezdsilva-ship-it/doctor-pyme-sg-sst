@@ -415,7 +415,7 @@ export function renderDashboard() {
                 0312
               </div>
               <h3 class="font-bold text-slate-800 group-hover:text-indigo-600 transition">Estándares Mínimos</h3>
-              <p class="text-xs text-slate-500 mt-1">Autoevaluación legal interactiva con IA, semáforo y plan de mejoramiento.</p>
+              <p class="text-xs text-slate-500 mt-1">Autoevaluación legal interactiva, semáforo de cumplimiento y plan de mejoramiento.</p>
             </div>
             <div class="text-xs font-semibold text-indigo-600 mt-4 flex items-center gap-1">
               Abrir Módulo →
@@ -428,7 +428,7 @@ export function renderDashboard() {
                 GTC
               </div>
               <h3 class="font-bold text-slate-800 group-hover:text-amber-600 transition">Matriz de Riesgos</h3>
-              <p class="text-xs text-slate-500 mt-1">Identificación de peligros con calculadora GTC 45 y sugerencias de IA.</p>
+              <p class="text-xs text-slate-500 mt-1">Identificación de peligros, valoración de riesgos con calculadora GTC 45 y controles.</p>
             </div>
             <div class="text-xs font-semibold text-amber-600 mt-4 flex items-center gap-1">
               Gestionar Peligros →
@@ -441,7 +441,7 @@ export function renderDashboard() {
                 🎓
               </div>
               <h3 class="font-bold text-slate-800 group-hover:text-purple-600 transition">Capacitaciones & Evaluaciones</h3>
-              <p class="text-xs text-slate-500 mt-1">Plan anual, evaluaciones interactivas, banco de preguntas con IA y certificados.</p>
+              <p class="text-xs text-slate-500 mt-1">Plan anual, evaluaciones interactivas, banco de preguntas y certificados.</p>
             </div>
             <div class="text-xs font-semibold text-purple-600 mt-4 flex items-center gap-1">
               Ver Capacitaciones →
@@ -480,7 +480,7 @@ export function renderDashboard() {
                 🛡️
               </div>
               <h3 class="font-bold text-slate-800 group-hover:text-purple-600 transition">Vista Auditor SST (MinTrabajo)</h3>
-              <p class="text-xs text-slate-500 mt-1">Tablero de control de solo lectura, evidencias legales y dictamen forense con Gemini Pro.</p>
+              <p class="text-xs text-slate-500 mt-1">Tablero de control de solo lectura, evidencias legales y trazabilidad de cumplimiento.</p>
             </div>
             <div class="text-xs font-semibold text-purple-600 mt-4 flex items-center gap-1">
               Ver Modo Auditor →

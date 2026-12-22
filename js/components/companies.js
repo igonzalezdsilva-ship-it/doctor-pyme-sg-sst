@@ -995,7 +995,6 @@ export function renderCompanies() {
                 <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Antigüedad en Años *</label>
                 <input type="number" id="emp-years-operating" min="1" max="150" value="5" placeholder="Ej. 10" class="w-full p-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:outline-none font-semibold">
               </div>
-              <div id="badge-ai-summary-container" class="hidden"></div>
             </div>
 
             <div>
@@ -1434,12 +1433,6 @@ export function renderCompanies() {
       };
 
       const empExistente = id ? store.getEmpresa(id) : null;
-      if (window._tempAiContextSummary) {
-        empresaData.ai_context_summary = window._tempAiContextSummary;
-      } else if (empExistente && empExistente.ai_context_summary) {
-        empresaData.ai_context_summary = empExistente.ai_context_summary;
-      }
-      window._tempAiContextSummary = null;
 
       if (dataUrlLogo) {
         empresaData.logoUrl = dataUrlLogo;
@@ -1633,9 +1626,6 @@ async function abrirModalEmpresa(empresa = null) {
       chkMining.checked = empresa.has_mining_license === true;
     }
 
-    const aiBadgeContainer = document.getElementById('badge-ai-summary-container');
-    aiBadgeContainer?.classList.add('hidden');
-
     // Cargar Credenciales de Acceso
     const inputAccesoUser = document.getElementById('emp-acceso-usuario');
     const inputAccesoPass = document.getElementById('emp-acceso-password');
@@ -1718,7 +1708,6 @@ async function abrirModalEmpresa(empresa = null) {
     document.getElementById('emp-years-operating').value = '3';
     document.getElementById('emp-company-desc').value = '';
     document.getElementById('emp-operational-how').value = '';
-    document.getElementById('badge-ai-summary-container')?.classList.add('hidden');
 
     const radioSi = document.getElementById('emp-load-base-repo-si');
     const radioNo = document.getElementById('emp-load-base-repo-no');
@@ -1938,275 +1927,6 @@ Salud, Seguridad y Ambiente • Colombia`;
     } else {
       alert(`No se pudo iniciar sesión: ${res.error}`);
     }
-  };
-
-  window.abrirModalAsistenteADN = function() {
-    let modal = document.getElementById('modal-asistente-adn');
-    if (!modal) {
-      modal = document.createElement('div');
-      modal.id = 'modal-asistente-adn';
-      modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50';
-      modal.innerHTML = `
-        <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-purple-200 animate-fade-in max-h-[90vh] overflow-y-auto">
-          <div class="flex items-center justify-between pb-4 border-b border-slate-100">
-            <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center text-xl font-bold">
-                ✨
-              </div>
-              <div>
-                <h3 class="text-base font-black text-slate-800">Asistente IA: Generador de ADN Empresarial</h3>
-                <p class="text-xs text-purple-600 font-semibold">Responde 3 preguntas breves y la IA estructurará el perfil corporativo y de riesgos</p>
-              </div>
-            </div>
-            <button type="button" onclick="window.cerrarModalAsistenteADN()" class="text-slate-400 hover:text-slate-600 text-2xl font-bold cursor-pointer">&times;</button>
-          </div>
-
-          <div class="mt-4 space-y-4">
-            <div class="bg-purple-50/70 p-3.5 rounded-xl border border-purple-200/80 text-xs text-purple-900 leading-relaxed">
-              💡 <strong>Base para el Mapa de Procesos y Matriz GTC 45:</strong> La IA redactará una presentación ejecutiva formal, mapeará el flujo productivo y creará el <code>ai_context_summary</code> que servirá de System Prompt para auto-diseñar las actividades PHVA y peligros inherentes.
-            </div>
-
-            <div>
-              <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                1. ¿Qué hace la empresa? (Productos, servicios principales, clientes o soluciones) *
-              </label>
-              <textarea id="ai-q-what" rows="2" placeholder="Ej. Fabricamos ladrillos, bloques y tejas de arcilla cocida para constructoras y ferreterías a nivel nacional..." class="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"></textarea>
-            </div>
-
-            <div>
-              <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                2. ¿Cómo opera la empresa? (Metodología, infraestructura, maquinaria, flujo de trabajo) *
-              </label>
-              <textarea id="ai-q-how" rows="3" placeholder="Ej. Contamos con patio de acopio de arcilla, tolvas, molinos de martillo, extrusora automática, secaderos solares y hornos Hoffmann continuos con montacargas para despacho..." class="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none"></textarea>
-            </div>
-
-            <div class="w-full sm:w-1/2">
-              <label class="block text-xs font-bold text-slate-700 uppercase mb-1">
-                3. ¿Hace cuánto opera la empresa? (Antigüedad en años) *
-              </label>
-              <input type="number" id="ai-q-years" min="1" max="150" value="5" class="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-purple-500 focus:outline-none font-bold">
-            </div>
-          </div>
-
-          <div class="mt-6 pt-4 border-t border-slate-100 flex justify-end gap-3">
-            <button type="button" onclick="window.cerrarModalAsistenteADN()" class="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer">
-              Cancelar
-            </button>
-            <button type="button" id="btn-ejecutar-ai-profile" onclick="window.ejecutarGeneracionPerfilIA()" class="px-5 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-black shadow-md transition flex items-center gap-2 cursor-pointer active:scale-95">
-              <span>🤖 Redactar ADN & Contexto Maestro con IA</span>
-            </button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(modal);
-    }
-
-    // Pre-cargar valores existentes
-    const descActual = document.getElementById('emp-company-desc')?.value || '';
-    const howActual = document.getElementById('emp-operational-how')?.value || '';
-    const yearsActual = document.getElementById('emp-years-operating')?.value || '5';
-    const sectorActual = document.getElementById('emp-sector')?.value || '';
-
-    const qWhat = document.getElementById('ai-q-what');
-    const qHow = document.getElementById('ai-q-how');
-    const qYears = document.getElementById('ai-q-years');
-
-    if (qWhat) qWhat.value = descActual || sectorActual || '';
-    if (qHow) qHow.value = howActual || '';
-    if (qYears) qYears.value = yearsActual || '5';
-
-    modal.classList.remove('hidden');
-    modal.classList.add('flex');
-  };
-
-  window.cerrarModalAsistenteADN = function() {
-    const modal = document.getElementById('modal-asistente-adn');
-    if (modal) {
-      modal.classList.add('hidden');
-      modal.classList.remove('flex');
-    }
-  };
-
-  window.ejecutarGeneracionPerfilIA = async function() {
-    const btn = document.getElementById('btn-ejecutar-ai-profile');
-    const qWhat = document.getElementById('ai-q-what')?.value.trim();
-    const qHow = document.getElementById('ai-q-how')?.value.trim();
-    const qYears = parseInt(document.getElementById('ai-q-years')?.value, 10) || 5;
-
-    if (!qWhat) {
-      alert("Por favor describe brevemente qué hace la empresa.");
-      return;
-    }
-
-    const empId = document.getElementById('emp-id')?.value || 'new';
-    const razonSocial = document.getElementById('emp-razon')?.value || 'Empresa Cliente';
-    const sector = document.getElementById('emp-sector')?.value || '';
-    const claseRiesgo = document.getElementById('emp-riesgo')?.value || 'III';
-    const trabajadores = document.getElementById('emp-trabajadores')?.value || '10';
-    const ciudad = document.getElementById('emp-ciudad')?.value || 'Colombia';
-
-    const originalText = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = `
-      <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-      Redactando Perfil con IA...
-    `;
-
-    const generarPerfilLocalFallback = () => {
-      const desc = `${razonSocial} es una organización colombiana destacada en ${sector || qWhat}, con ${qYears} años de sólida trayectoria operacional en ${ciudad}. La compañía se especializa en ${qWhat}. Su propuesta de valor se fundamenta en la excelencia operativa, el estricto cumplimiento del marco legal colombiano (Decreto 1072 de 2015 y Resolución 0312 de 2019) y la protección integral de su capital humano y partes interesadas.`;
-      const oper = qHow
-        ? `La empresa opera bajo un modelo estructurado por procesos SIPOC y ciclo PHVA: ${qHow}. Cuenta con infraestructura física especializada, maquinaria y herramientas con plan de mantenimiento preventivo, personal técnico capacitado y protocolos rigurosos de Seguridad y Salud en el Trabajo.`
-        : `La operación se desarrolla mediante un flujo productivo secuencial y controlado: 1) Planificación estratégica y abastecimiento de insumos; 2) Ejecución técnica y operativa con maquinaria especializada; 3) Control de calidad, inspección preoperacional y seguridad en la fuente; 4) Almacenamiento, entrega y servicio al cliente para ${trabajadores} colaboradores.`;
-      const maturity = qYears >= 10 ? 'Madura y Consolidada' : (qYears >= 3 ? 'En Crecimiento y Estandarización' : 'En Etapa Inicial de Formalización');
-      const peligrosPorRiesgo = {
-        'V': ['Mecánico (atrapamientos, corte)', 'Eléctrico / Térmico (altas energías, trabajo en alturas)', 'Locativo (superficies irregulares, caída de objetos)', 'Biomecánico (manipulación manual de cargas)', 'Físico (ruido continuo, material particulado)'],
-        'IV': ['Químico (vapores, solventes)', 'Mecánico (herramientas de impacto)', 'Biológico / Locativo', 'Biomecánico (posturas forzadas)'],
-        'III': ['Mecánico', 'Físico', 'Biomecánico', 'Locativo'],
-        'II': ['Biomecánico (movimientos repetitivos)', 'Mecánico (herramientas menores)', 'Físico (ruido moderado)', 'Psicosocial (ritmo de trabajo)'],
-        'I': ['Biomecánico (postura sedente prolongada)', 'Psicosocial (atención al público, carga mental)', 'Locativo (orden y aseo)']
-      };
-      return {
-        ok: true,
-        company_description: desc,
-        operational_how_it_works: oper,
-        years_operating: qYears,
-        ai_context_summary: {
-          core_business: qWhat,
-          key_processes: ['Direccionamiento Estratégico', 'Operación y Ejecución Central', 'Gestión de Talento Humano', 'Mantenimiento de Herramientas y Equipos', 'Control de Calidad y SG-SST'],
-          operational_maturity: maturity,
-          years_operating: qYears,
-          inherent_risk_profile: {
-            clase_riesgo: claseRiesgo,
-            clasificacion_arl: `Riesgo Clase ${claseRiesgo} - Decreto 1072 / Decreto 768 de 2022`,
-            peligros_prioritarios: peligrosPorRiesgo[claseRiesgo] || peligrosPorRiesgo['III'],
-            normatividad_clave: 'Decreto 1072 de 2015, Res. 0312 de 2019, Guía GTC 45'
-          },
-          key_stakeholders: ['Clientes comerciales', 'Colaboradores directos y contratistas', 'ARL', 'Ministerio del Trabajo', 'Proveedores de insumos y mantenimiento'],
-          generated_at: new Date().toISOString()
-        }
-      };
-    };
-
-    try {
-      let res = null;
-      try {
-        const response = await fetch(`/api/tenants/${empId}/generate-ai-profile`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            razonSocial,
-            sector,
-            claseRiesgo,
-            trabajadores,
-            ciudad,
-            answers: {
-              what_it_does: qWhat,
-              how_it_operates: qHow,
-              years_operating: qYears
-            }
-          })
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data && (data.ok || data.status === 'ok' || data.ai_profile || data.company_description)) {
-            const prof = data.ai_profile || {};
-            res = {
-              ok: true,
-              company_description: data.company_description || prof.company_description,
-              operational_how_it_works: data.operational_how_it_works || prof.operational_how_it_works,
-              years_operating: data.years_operating || prof.years_operating || qYears,
-              ai_context_summary: data.ai_context_summary || prof.ai_context_summary
-            };
-          }
-        }
-      } catch (netErr) {
-        console.warn("Usando síntesis local de ADN Corporativo IA:", netErr);
-      }
-
-      if (!res || !res.company_description) {
-        res = generarPerfilLocalFallback();
-      }
-
-      // Actualizar campos en el modal principal de empresa
-      const inputDesc = document.getElementById('emp-company-desc');
-      const inputHow = document.getElementById('emp-operational-how');
-      const inputYears = document.getElementById('emp-years-operating');
-      const badgeAi = document.getElementById('badge-ai-summary-container');
-      const textMaturity = document.getElementById('texto-ai-maturity');
-
-      if (inputDesc) inputDesc.value = res.company_description;
-      if (inputHow) inputHow.value = res.operational_how_it_works;
-      if (inputYears) inputYears.value = res.years_operating || qYears;
-
-      window._tempAiContextSummary = res.ai_context_summary;
-
-      if (badgeAi) badgeAi.classList.remove('hidden');
-      if (textMaturity && res.ai_context_summary) {
-        textMaturity.innerText = `${res.ai_context_summary.operational_maturity || 'Activo'} • ${res.ai_context_summary.inherent_risk_profile?.peligros_prioritarios?.length || 5} peligros prioritarios`;
-      }
-
-      window.cerrarModalAsistenteADN();
-
-      if (window.mostrarNotificacion) {
-        window.mostrarNotificacion("✨ ¡Perfil corporativo y Contexto Maestro redactados exitosamente por la IA! Recuerda guardar la empresa.", "success");
-      } else {
-        alert("✨ ¡Perfil corporativo y Contexto Maestro redactados exitosamente por la IA! Haz clic en 'Guardar Empresa' para consolidar los cambios.");
-      }
-    } catch (err) {
-      console.error("Error al generar perfil IA:", err);
-      alert("No fue posible generar el perfil con IA: " + err.message);
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = originalText;
-    }
-  };
-
-  window.verContextoIASummary = function() {
-    const empId = document.getElementById('emp-id')?.value;
-    let summary = window._tempAiContextSummary;
-    if (!summary && empId) {
-      const emp = store.getEmpresa(empId);
-      summary = emp?.ai_context_summary;
-    }
-
-    if (!summary) {
-      alert("Aún no se ha registrado un perfil estructurado para esta empresa.");
-      return;
-    }
-
-    let modal = document.getElementById('modal-ver-ai-json');
-    if (!modal) {
-      modal = document.createElement('div');
-      modal.id = 'modal-ver-ai-json';
-      modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50';
-      modal.innerHTML = `
-        <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 animate-fade-in max-h-[85vh] flex flex-col">
-          <div class="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 class="text-sm font-black text-slate-800 flex items-center gap-2">
-              <span>🤖</span> Contexto Maestro de IA (ai_context_summary)
-            </h3>
-            <button onclick="document.getElementById('modal-ver-ai-json').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 text-2xl font-bold cursor-pointer">&times;</button>
-          </div>
-          <div class="my-3 text-xs text-slate-500">
-            Este objeto JSON estructurado actúa como <em>System Prompt</em> persistente para la generación automática del Mapa de Procesos SIPOC y la Matriz de Peligros GTC 45.
-          </div>
-          <div class="flex-1 overflow-auto bg-slate-900 rounded-xl p-4 text-[11px] font-mono text-emerald-400">
-            <pre id="pre-ai-json-content"></pre>
-          </div>
-          <div class="pt-4 border-t border-slate-100 flex justify-end">
-            <button onclick="document.getElementById('modal-ver-ai-json').classList.add('hidden')" class="px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-bold hover:bg-slate-700 transition cursor-pointer">
-              Cerrar
-            </button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(modal);
-    }
-
-    document.getElementById('pre-ai-json-content').innerText = JSON.stringify(summary, null, 2);
-    modal.classList.remove('hidden');
-    modal.classList.add('flex');
   };
 
   function escapeHtmlLocal(str) {

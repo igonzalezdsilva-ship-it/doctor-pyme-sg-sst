@@ -4,7 +4,6 @@
 // =============================================================================
 import { store } from '../store.js';
 import { ESTANDARES_RES_0312 } from '../data.js';
-import { abrirModalIA } from './aiAssistant.js';
 
 export function renderAuditorView() {
   const container = document.getElementById('main-content');
@@ -96,9 +95,6 @@ export function renderAuditorView() {
           <div class="flex items-center gap-2">
             <button onclick="window.print()" class="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 border border-white/20">
               <span>🖨️</span> Imprimir Informe
-            </button>
-            <button onclick="window.abrirModalIA({ modoInicial: 'auditoria' })" class="px-4 py-2 bg-gradient-to-r from-purple-500 to-indigo-500 hover:from-purple-600 hover:to-indigo-600 text-white rounded-xl text-xs font-bold shadow-lg transition flex items-center gap-1.5">
-              <span>🧠</span> Dictamen Gemini Pro
             </button>
           </div>
         </div>

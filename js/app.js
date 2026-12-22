@@ -39,7 +39,6 @@ import {
   renderRestrictedAccessScreen,
   showMustChangePasswordModal
 } from './services/accessControl.js';
-import { abrirModalIA } from './components/aiAssistant.js';
 import './components/diagramViewer.js';
 import './components/documentViewer.js';
 import './components/companyPoliciesModal.js';
@@ -622,7 +621,7 @@ async function initApp() {
   });
 
   actualizarSelectorCabecera();
-  // initAiAssistantWidget desactivado según requerimiento de usuario
+  // Inicialización completada sin módulos de IA
   
   const select = document.getElementById('header-company-select');
   if (select) {

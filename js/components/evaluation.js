@@ -366,9 +366,6 @@ export async function renderEvaluation() {
                     <label class="block font-bold ${estado === 'NO_CUMPLE' ? 'text-red-700' : 'text-slate-600'}">
                       Plan de Acción Inmediato ${estado === 'NO_CUMPLE' ? '(Exigido por Ley)' : ''}:
                     </label>
-                    <button type="button" onclick="window.asistirPlanAccionConIA('${est.numeral}', '${est.criterio.replace(/'/g, "\\'")}')" class="text-[10px] text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 transition">
-                      ✨ Asistir con IA (Gemini)
-                    </button>
                   </div>
                   <input 
                     type="text" 

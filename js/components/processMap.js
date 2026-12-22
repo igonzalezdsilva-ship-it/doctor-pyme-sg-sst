@@ -319,16 +319,6 @@ export async function renderProcessMap() {
             </div>
 
             <div class="flex items-center gap-2.5 flex-wrap">
-              <!-- Botón Generador Paramétrico de Mapa -->
-              <button 
-                type="button" 
-                onclick="window.abrirModalAsistenteMapaIA()" 
-                class="px-4 py-2 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-xl text-xs font-black shadow-md transition flex items-center gap-2 cursor-pointer active:scale-95"
-                title="Estructurar procesos SIPOC y catálogo de cargos adaptados al sector económico de la empresa"
-              >
-                <span>📐 Estructurar Procesos y Cargos por Sector</span>
-              </button>
-
               <button 
                 type="button" 
                 onclick="window.abrirModalProceso()" 
@@ -347,13 +337,13 @@ export async function renderProcessMap() {
               </div>
               <h3 class="text-base font-bold text-slate-800">No se encontraron procesos caracterizados</h3>
               <p class="text-xs text-slate-500 mt-2 mb-5">
-                Puedes auto-generar la estructura completa según el sector económico de la empresa o crear manualmente el primer proceso.
+                Crea el primer proceso de la empresa para estructurar su caracterización SIPOC, actividades PHVA y cargos responsables.
               </p>
               <button 
-                onclick="window.abrirModalAsistenteMapaIA()" 
-                class="px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-indigo-700 text-white rounded-xl text-xs font-black shadow-md hover:from-indigo-500 hover:to-indigo-600 transition"
+                onclick="window.abrirModalProceso()" 
+                class="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md transition cursor-pointer"
               >
-                📐 Estructurar Mapa y Procesos por Sector
+                + Crear Primer Proceso
               </button>
             </div>
           ` : `
@@ -1201,15 +1191,6 @@ export async function renderProcessMap() {
                                       <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
                                         <button 
                                           type="button" 
-                                          onclick="window.sugerirMatrizEppConIA('${cargo.id}', '${escapeHtmlCargo(cargo.title)}')"
-                                          class="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black shadow-xs transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                                          title="Analiza automáticamente actividades, herramientas y peligros GTC 45 para sugerir la matriz con normas técnicas ANSI/NTC"
-                                        >
-                                          <span>✨ Sugerir Matriz de EPP por Cargo con IA</span>
-                                        </button>
-
-                                        <button 
-                                          type="button" 
                                           onclick="window.abrirModalAgregarItemCatalogoAMatriz('${cargo.id}', '${escapeHtmlCargo(cargo.title)}')"
                                           class="px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer"
                                           title="Seleccionar y agregar un elemento del catálogo maestro a este cargo"
@@ -1246,20 +1227,13 @@ export async function renderProcessMap() {
                                           </div>
                                           <h5 class="text-sm font-black text-slate-800">Aún no se han configurado elementos de EPP o Dotación para este cargo</h5>
                                           <p class="text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
-                                            Haz clic en <strong>"✨ Sugerir Matriz de EPP por Cargo con IA"</strong> para que el motor de inteligencia artificial analice las funciones, herramientas y peligros de este puesto y configure automáticamente los elementos homologados, o añade ítems manualmente del catálogo maestro.
+                                            Agrega los elementos de protección personal y dotación requeridos para este cargo seleccionándolos desde el catálogo maestro de la empresa.
                                           </p>
                                           <div class="pt-2 flex justify-center gap-2">
                                             <button 
                                               type="button" 
-                                              onclick="window.sugerirMatrizEppConIA('${cargo.id}', '${escapeHtmlCargo(cargo.title)}')"
-                                              class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer"
-                                            >
-                                              ✨ Sugerir con IA Ahora
-                                            </button>
-                                            <button 
-                                              type="button" 
                                               onclick="window.abrirModalAgregarItemCatalogoAMatriz('${cargo.id}', '${escapeHtmlCargo(cargo.title)}')"
-                                              class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                                              class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition cursor-pointer"
                                             >
                                               ➕ Agregar del Catálogo
                                             </button>
@@ -1898,9 +1872,9 @@ export async function renderProcessMap() {
 
             ${processes.length === 0 ? `
               <div class="p-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-300">
-                <p class="text-xs text-slate-600 font-semibold mb-3">Aún no se han generado procesos para esta empresa.</p>
-                <button onclick="window.abrirModalAsistenteMapaIA()" class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow cursor-pointer">
-                  ✨ Generar Mapa de Procesos con IA
+                <p class="text-xs text-slate-600 font-semibold mb-3">Aún no se han registrado procesos para esta empresa.</p>
+                <button onclick="window.abrirModalProceso()" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow cursor-pointer">
+                  + Crear Primer Proceso
                 </button>
               </div>
             ` : `
@@ -2225,413 +2199,6 @@ window.cambiarPestanaProcesos = window.cambiarTabProcesos;
 window.cambiarFiltroTipoProceso = function(tipo) {
   filtroTipoProceso = tipo;
   renderProcessMap();
-};
-
-window.abrirModalAsistenteMapaIA = function() {
-  const empresaActiva = store.getEmpresaActiva();
-  if (!empresaActiva) return;
-
-  let modal = document.getElementById('modal-asistente-mapa-ia');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'modal-asistente-mapa-ia';
-    modal.className = 'fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50';
-    modal.innerHTML = `
-      <div class="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-indigo-200 animate-fade-in">
-        <div class="flex items-center justify-between pb-4 border-b border-slate-100">
-          <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-xl font-bold">
-              📐
-            </div>
-            <div>
-              <h3 class="text-base font-black text-slate-900">Estructuración de Procesos y Cargos por Sector</h3>
-              <p class="text-xs text-indigo-600 font-semibold">Generación guiada de procesos SIPOC, actividades PHVA y catálogo de cargos</p>
-            </div>
-          </div>
-          <button onclick="document.getElementById('modal-asistente-mapa-ia').classList.add('hidden')" class="text-slate-400 hover:text-slate-600 text-2xl font-bold cursor-pointer">&times;</button>
-        </div>
-
-        <div class="my-4 space-y-3 text-xs text-slate-600 leading-relaxed">
-          <p>
-            El sistema analizará los datos de <strong class="text-slate-800" id="modal-ia-empresa-nombre"></strong> (sector económico, actividad y nivel de riesgo) para configurar:
-          </p>
-          <ul class="space-y-1.5 pl-4 list-disc text-slate-700 font-medium">
-            <li>Estructura completa de procesos (Estratégicos, Misionales, Apoyo y Evaluación).</li>
-            <li>Caracterización SIPOC por proceso (Objetivo, Entradas, Salidas y Requisitos).</li>
-            <li>Desglose de actividades en el ciclo continuo <strong>PHVA</strong> (Planear, Hacer, Verificar, Actuar).</li>
-            <li>Asignación de cargos responsables correspondientes a la actividad económica.</li>
-          </ul>
-          <div class="bg-indigo-50 p-3 rounded-xl border border-indigo-200 text-indigo-900 text-[11px]">
-            ⚡ <em>Nota:</em> Si ya existen procesos registrados, se actualizarán manteniendo la integridad de los datos de la empresa.
-          </div>
-        </div>
-
-        <div class="pt-4 border-t border-slate-100 flex justify-end gap-3">
-          <button onclick="document.getElementById('modal-asistente-mapa-ia').classList.add('hidden')" class="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer">
-            Cancelar
-          </button>
-          <button id="btn-ejecutar-ai-map" onclick="window.ejecutarGeneracionMapaIA()" class="px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 text-white rounded-xl text-xs font-black shadow-md transition flex items-center gap-2 cursor-pointer active:scale-95">
-            <span>📐 Estructurar Procesos y Cargos</span>
-          </button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-  }
-
-  document.getElementById('modal-ia-empresa-nombre').innerText = empresaActiva.razonSocial;
-  modal.classList.remove('hidden');
-  modal.classList.add('flex');
-};
-
-function generarMapaSIPOClocal(empresa) {
-  const tenantId = empresa.id;
-  const nowIso = new Date().toISOString();
-  const mapId = `pmap-${tenantId}-${Date.now()}`;
-
-  const process_map = {
-    id: mapId,
-    tenant_id: tenantId,
-    version: 'v1.0',
-    status: 'Vigente',
-    approved_by: empresa.representanteLegal || 'Gerencia General',
-    approved_at: nowIso,
-    createdAt: nowIso,
-    updatedAt: nowIso
-  };
-
-  const sectorLower = `${empresa.sector || ''} ${empresa.razonSocial || ''} ${empresa.actividadEconomica || ''}`.toLowerCase();
-  const esArcillas = sectorLower.includes('ladrill') || sectorLower.includes('arcill') || sectorLower.includes('cerámic') || sectorLower.includes('minería');
-  const esInstalaciones = sectorLower.includes('instalacion') || sectorLower.includes('eléctric') || sectorLower.includes('servicios ig') || sectorLower.includes('montaje');
-
-  const procesosDef = [
-    {
-      code: 'DE-01',
-      name: 'Direccionamiento Estratégico y Gobierno Corporativo',
-      type: 'Estrategico',
-      objective: 'Establecer la planeación estratégica, políticas organizacionales, asignación presupuestal y directrices gerenciales para garantizar la rentabilidad, sostenibilidad y continuidad del negocio.',
-      scope: 'Aplica a todas las sedes, proyectos y unidades de negocio de la organización desde la planificación anual hasta la rendición gerencial.',
-      leader: 'Gerente General',
-      activities: [
-        { phase: 'Planear', name: 'Definición de Objetivos y Plan de Inversión', desc: 'Formular las metas estratégicas anuales, presupuestos y recursos para la operación y el SG-SST.', in: 'Balance financiero, análisis DOFA, marco regulatorio', out: 'Plan Estratégico y Presupuesto Oficial Aprobado', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Despliegue y Comunicación Directiva', desc: 'Socializar directrices gerenciales y metas organizacionales con líderes de proceso y partes interesadas.', in: 'Plan Estratégico', out: 'Actas de alineación directiva y compromisos', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Revisión por la Dirección (Decreto 1072 Art. 2.2.4.6.31)', desc: 'Evaluar el desempeño del sistema integral, cumplimiento de metas y eficacia de los controles.', in: 'Informes de gestión, auditorías, estados financieros', out: 'Acta formal de Revisión Gerencial', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Toma de Decisiones y Asignación de Recursos de Mejora', desc: 'Ajustar planes estratégicos y aprobar recursos para proyectos de modernización y mitigación de riesgos.', in: 'Hallazgos de revisión gerencial', out: 'Planes de mejora y reasignación de partidas', routine: 'No_Rutinaria', tools: [] }
-      ]
-    },
-    {
-      code: 'SG-02',
-      name: 'Gestión Integral del SG-SST y Sostenibilidad Ambiental',
-      type: 'Estrategico',
-      objective: 'Prevenir incidentes, accidentes y enfermedades de origen laboral mediante la identificación oportuna de peligros, valoración de riesgos (GTC 45) y ejecución del plan de trabajo anual bajo la Resolución 0312 de 2019.',
-      scope: 'Cubre el 100% de los trabajadores directos, contratistas, proveedores y visitantes en todas las instalaciones y frentes de trabajo de la empresa.',
-      leader: 'Coordinador SST',
-      activities: [
-        { phase: 'Planear', name: 'Elaboración del Plan Anual de Trabajo y Presupuesto SST', desc: 'Diseñar el cronograma normativo anual, programas de vigilancia y capacitaciones reglamentarias.', in: 'Autoevaluación Res. 0312, matriz de peligros previa', out: 'Plan Anual de Trabajo SST firmado por Gerencia', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Ejecución de Inducciones, Inspecciones Preoperacionales y Entrega de EPP', desc: 'Verificar condiciones de seguridad en campo, dotar de EPPs certificados e impartir capacitaciones operacionales.', in: 'Fichas de seguridad, matrices de EPP, inventario', out: 'Registros de entrega de EPP, actas de inducción y planillas', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Medición de Indicadores de SST y Auditoría Interna', desc: 'Monitorear indicadores de estructura, proceso y resultado (frecuencia, severidad y ausentismo laboral).', in: 'Reportes de incidentes, estadísticas de nómina', out: 'Tablero de Control de Indicadores SST', routine: 'Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Implementación de Acciones Correctivas y Preventivas', desc: 'Gestionar no conformidades derivadas de inspecciones, accidentes o auditorías para evitar recurrencias.', in: 'Informes de investigación de accidentes (FURAT)', out: 'Plan de Acciones Correctivas cerrado y verificado', routine: 'Rutinaria', tools: [] }
-      ]
-    }
-  ];
-
-  if (esArcillas) {
-    procesosDef.push(
-      {
-        code: 'OP-01',
-        name: 'Extracción, Recepción y Molienda de Arcillas',
-        type: 'Misional',
-        objective: 'Abastecer, dosificar y triturar materias primas minerales garantizando la granulometría y plasticidad requerida para el proceso cerámico.',
-        scope: 'Desde el patio de almacenamiento de arcillas hasta las tolvas de alimentación de la nave de molienda.',
-        leader: 'Operario de Molienda y Tolvas',
-        activities: [
-          { phase: 'Planear', name: 'Inspección Preoperacional de Maquinaria y Patios de Acopio', desc: 'Verificar niveles de tolvas, fajas transportadoras, muelas trituradoras y retroexcavadora.', in: 'Plan de producción diario, reporte previo', out: 'Lista de chequeo preoperacional diligenciada', routine: 'Rutinaria', tools: [] },
-          { phase: 'Hacer', name: 'Alimentación de Tolvas y Desintegración de Bloques de Arcilla', desc: 'Operar maquinaria pesada y trituradores mecánicos para homogenizar el material arcilloso.', in: 'Arcilla en bruto, agua de humectación', out: 'Masa desintegrada con granulometría óptima', routine: 'Rutinaria', tools: [] },
-          { phase: 'Verificar', name: 'Control de Humedad y Granulometría en Banda', desc: 'Tomar muestras periódicas de arcilla para verificar plasticidad y ausencia de cuerpos extraños.', in: 'Muestra de material triturado', out: 'Ficha de control de calidad de mezcla', routine: 'Rutinaria', tools: [] },
-          { phase: 'Actuar', name: 'Ajuste de Dosificación de Agua y Despeje de Muelas', desc: 'Regular caudales de aspersión y realizar paradas seguras para desatascar residuos sólidos.', in: 'Alertas de humedad fuera de rango', out: 'Tolvas balanceadas y flujo continuo', routine: 'Rutinaria', tools: [] }
-        ]
-      },
-      {
-        code: 'OP-02',
-        name: 'Secado Controlado, Enhorne y Cocción en Horno Túnel',
-        type: 'Misional',
-        objective: 'Deshidratar progresivamente el ladrillo verde y realizar la sinterización térmica en horno túnel continuo a más de 950°C.',
-        scope: 'Comprende los túneles de secado rápido, vagonetas refractarias y el horno túnel.',
-        leader: 'Operador de Horno Túnel',
-        activities: [
-          { phase: 'Planear', name: 'Programación de la Curva de Quema y Ciclos de Avance', desc: 'Establecer rampas de temperatura por zonas (precalentamiento, combustión, enfriamiento).', in: 'Curva térmica estándar, tipo de arcilla', out: 'Parámetros cargados en panel de control', routine: 'Rutinaria', tools: [] },
-          { phase: 'Hacer', name: 'Alimentación de Quemadores y Avance de Vagonetas', desc: 'Monitorear la inyección continua de gas/carbón, tiro forzado y empuje hidráulico de las vagonetas.', in: 'Carros secos listos, suministro energético', out: 'Ladrillo sinterizado con alta resistencia mecánica', routine: 'Rutinaria', tools: [] },
-          { phase: 'Verificar', name: 'Monitoreo de Termocuplas y Presión de Tiro', desc: 'Registrar cada 30 minutos lecturas térmicas y validar con pirómetro infrarrojo.', in: 'Sensores de temperatura del horno', out: 'Bitácora térmica de cocción firmada', routine: 'Rutinaria', tools: [] },
-          { phase: 'Actuar', name: 'Modulación de Quemadores y Atención de Desviaciones Térmicas', desc: 'Corregir mezclas aire-gas para evitar manchas de reducción o sobrecocción.', in: 'Alertas de temperatura fuera de rango', out: 'Horno estabilizado en curva óptima', routine: 'Rutinaria', tools: [] }
-        ]
-      }
-    );
-  } else if (esInstalaciones) {
-    procesosDef.push({
-      code: 'OP-01',
-      name: 'Montaje de Redes, Tendido de Tubería e Instalaciones Eléctricas',
-      type: 'Misional',
-      objective: 'Ejecutar las obras eléctricas en sitio garantizando cero accidentes, conexiones seguras y cumplimiento del cronograma bajo RETIE.',
-      scope: 'Naves industriales, tableros de distribución, canalizaciones y acometidas de media y baja tensión.',
-      leader: 'Técnico Electricista y Redes',
-      activities: [
-        { phase: 'Planear', name: 'Permiso de Trabajo Eléctrico y Charla de Seguridad de 5 Minutos', desc: 'Evaluar riesgos de arco eléctrico, verificar bloqueo y etiquetado (LOTO) y estado de EPP dieléctrico.', in: 'Matriz GTC 45, orden de trabajo', out: 'Permiso de trabajo seguro firmado', routine: 'Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Tendido de Cableado, Ranurado y Montaje de Tableros Eléctricos', desc: 'Instalar tubería EMT/conduit, cablear circuitos de potencia e iluminación y peinar tableros.', in: 'Conductores certificados, canalizaciones', out: 'Redes eléctricas cableadas e instaladas', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Pruebas de Aislamiento (Megado) y Continuidad de Redes', desc: 'Medir resistencia de aislamiento entre fases y tierra para prevenir cortocircuitos.', in: 'Circuitos terminados', out: 'Protocolo de pruebas de megado conforme', routine: 'Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Corrección de Empalmes y Rotulado Definitivo de Circuitos', desc: 'Ajustar bornes con torquímetro y colocar marquillas identificadoras en tableros y tomas.', in: 'Hallazgos de inspección', out: 'Instalación rotulada y lista para energización', routine: 'Rutinaria', tools: [] }
-      ]
-    });
-  } else {
-    procesosDef.push({
-      code: 'OP-01',
-      name: 'Operación Misional, Producción y Prestación del Servicio',
-      type: 'Misional',
-      objective: 'Planificar y ejecutar las operaciones productivas y misionales cumpliendo los estándares de calidad y seguridad laboral.',
-      scope: 'Desde la orden de pedido o servicio hasta la entrega final de conformidad al cliente.',
-      leader: 'Coordinador Operativo',
-      activities: [
-        { phase: 'Planear', name: 'Planificación Técnica y Alistamiento Preoperacional', desc: 'Alistar insumos, herramientas y revisar condiciones seguras antes de iniciar labores.', in: 'Requerimientos del cliente y orden de producción', out: 'Orden de trabajo y checklist preoperacional firmado', routine: 'Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Ejecución de Procesos Operativos y Transformación', desc: 'Desarrollar las actividades principales aplicando controles operativos y uso obligatorio de EPP.', in: 'Materias primas, equipos calibrados', out: 'Producto o servicio ejecutado conforme a especificaciones', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Control de Calidad y Seguridad en Proceso', desc: 'Validar estándares técnicos de salida y cumplimiento de protocolos de seguridad.', in: 'Producto/servicio en proceso', out: 'Registro de control de calidad aprobado', routine: 'Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Ajuste de Parámetros y Mejora Operativa', desc: 'Corregir desviaciones detectadas durante la operación y optimizar tiempos de respuesta.', in: 'Reportes de inspección', out: 'Proceso estandarizado y liberado', routine: 'Rutinaria', tools: [] }
-      ]
-    });
-  }
-
-  procesosDef.push(
-    {
-      code: 'AP-01',
-      name: 'Gestión del Talento Humano y Contratación Laboral (CST)',
-      type: 'Apoyo',
-      objective: 'Administrar el ciclo integral del colaborador (selección, vinculación formal, afiliación a seguridad social, inducción E-Learning y bienestar laboral).',
-      scope: 'Aplica a todos los aspirantes, trabajadores directos y personal retirado de la organización.',
-      leader: 'Asistente Administrativa',
-      activities: [
-        { phase: 'Planear', name: 'Definición de Perfiles de Cargo y Profesiogramas de Ingreso', desc: 'Estructurar requisitos académicos, competencias y exámenes médicos ocupacionales obligatorios (Res. 2346/2007).', in: 'Catálogo de cargos, manual de funciones', out: 'Profesiograma oficial actualizado', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Contratación, Afiliación a Seguridad Social e Inducción SST', desc: 'Suscribir contrato, afiliar a EPS, AFP, ARL y realizar Inducción SG-SST (Capacitación #1).', in: 'Documentos del aspirante, examen de ingreso', out: 'Contrato firmado, formatos DOC-10 y DOC-16 aprobados', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Control de Vencimientos Contractuales y Competencias', desc: 'Monitorear vigencia de contratos, certificaciones de trabajo seguro y evaluaciones de desempeño.', in: 'Base de datos de personal', out: 'Informe de cumplimiento laboral', routine: 'Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Actualización de Bienestar y Planes de Formación', desc: 'Reforzar competencias del personal según resultados de evaluaciones y necesidades operativas.', in: 'Indicadores de formación', out: 'Plan de bienestar y reentrenamiento ejecutado', routine: 'Rutinaria', tools: [] }
-      ]
-    },
-    {
-      code: 'AP-02',
-      name: 'Mantenimiento Preventivo y Correctivo de Maquinaria y Equipos',
-      type: 'Apoyo',
-      objective: 'Asegurar la máxima disponibilidad, confiabilidad y seguridad intrínseca de los equipos productivos mediante planes de mantenimiento preventivo.',
-      scope: 'Toda la maquinaria industrial, herramientas manuales, eléctricas, neumáticas e instalaciones locativas.',
-      leader: 'Mecánico de Mantenimiento',
-      activities: [
-        { phase: 'Planear', name: 'Formulación del Plan Maestro de Mantenimiento y Calibraciones', desc: 'Definir periodicidad, fichas técnicas y repuestos críticos para cada equipo del inventario.', in: 'Manuales de fabricante, inventario de herramientas', out: 'Cronograma anual de mantenimiento preventivo', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Ejecución de Rutinas de Lubricación, Engrase y Ajustes Mecánicos', desc: 'Aplicar procedimientos de bloqueo/tarjeteo LOTO y realizar intervenciones técnicas preventivas.', in: 'Órdenes de trabajo, lubricantes, repuestos', out: 'Bitácora técnica de mantenimiento diligenciada', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Pruebas de Arranque Seguro e Inspección Preoperacional', desc: 'Verificar resguardos, paradas de emergencia y ausencia de fugas antes de entregar el equipo.', in: 'Equipos intervenidos', out: 'Acta de liberación segura de equipo', routine: 'Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Actualización de Hoja de Vida y Cierre de Hallazgos', desc: 'Registrar la intervención en la hoja de vida del activo y programar la siguiente fecha preventiva.', in: 'Reporte de mantenimiento finalizado', out: 'Hoja de vida de herramienta actualizada', routine: 'Rutinaria', tools: [] }
-      ]
-    },
-    {
-      code: 'EV-01',
-      name: 'Auditoría Interna, Rendición de Cuentas y Mejora Continua',
-      type: 'Evaluacion',
-      objective: 'Evaluar sistemáticamente la conformidad del SG-SST y los procesos corporativos frente a la Resolución 0312 de 2019, generando acciones preventivas y de mejora.',
-      scope: 'Todos los procesos estratégicos, misionales y de apoyo de la organización.',
-      leader: 'Coordinador SST',
-      activities: [
-        { phase: 'Planear', name: 'Programa y Plan de Auditorías Internas Anuales', desc: 'Establecer alcance, criterios de auditoría y equipo auditor con participación del COPASST.', in: 'Procedimiento de auditoría, estándares mínimos', out: 'Plan de auditoría formalizado', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Hacer', name: 'Ejecución de Auditoría en Campo y Revisión Documental', desc: 'Verificar evidencias físicas y digitales en plataforma, entrevistar personal y registrar hallazgos.', in: 'Listas de verificación Res. 0312, evidencias', out: 'Informe preliminar de hallazgos', routine: 'Rutinaria', tools: [] },
-        { phase: 'Verificar', name: 'Informe Oficial de Auditoría y Clasificación de Hallazgos', desc: 'Emitir dictamen con conformidades, no conformidades y oportunidades de mejora.', in: 'Hallazgos consolidados', out: 'Informe de Auditoría Interna entregado a Gerencia', routine: 'No_Rutinaria', tools: [] },
-        { phase: 'Actuar', name: 'Formulación y Cierre de Planes de Acción', desc: 'Hacer seguimiento al cierre de causas raíz y validar la eficacia de las soluciones adoptadas.', in: 'Planes de acción propuestos', out: 'Certificado de cierre de no conformidades', routine: 'Rutinaria', tools: [] }
-      ]
-    }
-  );
-
-  const existingPositions = (store.data.job_positions || []).filter(j => j.tenant_id === tenantId);
-  const cargosMap = {};
-  existingPositions.forEach(jp => {
-    cargosMap[(jp.title || '').toLowerCase().trim()] = jp;
-  });
-
-  const processes = [];
-  const process_activities = [];
-  const process_activity_positions = [];
-
-  procesosDef.forEach((pdef, pidx) => {
-    const pid = `proc-${tenantId}-${String(pidx + 1).padStart(2, '0')}`;
-    const leaderKey = pdef.leader.toLowerCase().trim();
-    let leaderJp = cargosMap[leaderKey];
-    if (!leaderJp) {
-      leaderJp = {
-        id: `jp-${tenantId}-${Date.now()}-${pidx}`,
-        tenant_id: tenantId,
-        code: `CARG-${String(Object.keys(cargosMap).length + 1).padStart(3, '0')}`,
-        title: pdef.leader,
-        hierarchy_level: leaderKey.includes('gerente') ? 'Directivo' : (leaderKey.includes('coordinador') || leaderKey.includes('ingeniero') ? 'Profesional' : 'Operativo'),
-        summary_objective: `Liderar y asegurar la adecuada ejecución y control de riesgos en los procesos asignados al cargo de ${pdef.leader}.`,
-        required_education: 'Formación técnica, tecnológica o profesional acorde al cargo',
-        required_experience: '1 a 2 años de experiencia relacionada',
-        required_skills: ['Liderazgo en SST', 'Trabajo seguro', 'Comunicación efectiva'],
-        medical_exams_profesiograma: {
-          ingreso: ['Examen médico ocupacional con énfasis osteomuscular', 'Visiometría', 'Audiometría'],
-          periodico: ['Control anual osteomuscular'],
-          egreso: ['Examen médico ocupacional de egreso']
-        },
-        required_epp_list: ['Casco de seguridad', 'Botas de seguridad con puntera', 'Gafas de seguridad', 'Guantes de protección'],
-        is_active: true,
-        createdAt: nowIso,
-        updatedAt: nowIso
-      };
-      cargosMap[leaderKey] = leaderJp;
-    }
-
-    processes.push({
-      id: pid,
-      tenant_id: tenantId,
-      process_map_id: mapId,
-      code: pdef.code,
-      name: pdef.name,
-      process_type: pdef.type,
-      objective: pdef.objective,
-      scope: pdef.scope,
-      leader_job_position_id: leaderJp.id,
-      leader_title: leaderJp.title,
-      createdAt: nowIso,
-      updatedAt: nowIso
-    });
-
-    pdef.activities.forEach((actDef, actIdx) => {
-      const actId = `act-${pid}-${actIdx + 1}`;
-      process_activities.push({
-        id: actId,
-        tenant_id: tenantId,
-        process_id: pid,
-        phva_phase: actDef.phase,
-        activity_order: actIdx + 1,
-        activity_name: actDef.name,
-        description: actDef.desc,
-        inputs: actDef.in,
-        outputs: actDef.out,
-        routine_type: actDef.routine,
-        associated_tools_ids: actDef.tools || [],
-        createdAt: nowIso,
-        updatedAt: nowIso
-      });
-
-      process_activity_positions.push({
-        id: `pap-${actId}-${leaderJp.id}`,
-        tenant_id: tenantId,
-        process_activity_id: actId,
-        job_position_id: leaderJp.id,
-        role_in_activity: actDef.phase === 'Verificar' ? 'Supervisor' : 'Responsable_Ejecutor',
-        createdAt: nowIso,
-        updatedAt: nowIso
-      });
-    });
-  });
-
-  return {
-    ok: true,
-    status: 'ok',
-    process_map,
-    processes,
-    process_activities,
-    job_positions: Object.values(cargosMap),
-    process_activity_positions
-  };
-}
-
-window.ejecutarGeneracionMapaIA = async function() {
-  const empresaActiva = store.getEmpresaActiva();
-  if (!empresaActiva) return;
-
-  const btn = document.getElementById('btn-ejecutar-ai-map');
-  const originalText = btn.innerHTML;
-  btn.disabled = true;
-  btn.innerHTML = `
-    <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-    Diseñando Mapa y SIPOC con IA...
-  `;
-
-  try {
-    let data = null;
-    try {
-      const apiUrl = (typeof store.getApiUrl === 'function')
-        ? store.getApiUrl('/processes/ai-suggest-map')
-        : '/api/processes/ai-suggest-map';
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenant_id: empresaActiva.id })
-      });
-
-      if (response.ok) {
-        const resJson = await response.json();
-        if (resJson && (resJson.ok || resJson.status === 'ok')) {
-          data = resJson;
-        }
-      }
-    } catch (netErr) {
-      console.warn('Usando motor SIPOC local para generación de mapa:', netErr);
-    }
-
-    // Si el servidor no tenía sincronizada aún la empresa o falló la petición, generar con motor SIPOC local
-    if (!data) {
-      data = generarMapaSIPOClocal(empresaActiva);
-    }
-
-    const activitiesList = data.process_activities || data.activities || [];
-
-    // Sincronizar en el store local
-    if (data.process_map) {
-      store.data.process_maps = (store.data.process_maps || []).filter(pm => pm.tenant_id !== empresaActiva.id).concat([data.process_map]);
-    }
-    if (Array.isArray(data.processes) && data.processes.length > 0) {
-      store.data.processes = (store.data.processes || []).filter(p => p.tenant_id !== empresaActiva.id).concat(data.processes);
-    }
-    if (Array.isArray(activitiesList) && activitiesList.length > 0) {
-      store.data.process_activities = (store.data.process_activities || []).filter(a => a.tenant_id !== empresaActiva.id).concat(activitiesList);
-    }
-    if (Array.isArray(data.job_positions) && data.job_positions.length > 0) {
-      store.data.job_positions = (store.data.job_positions || []).filter(j => j.tenant_id !== empresaActiva.id).concat(data.job_positions);
-    }
-    if (Array.isArray(data.process_activity_positions) && data.process_activity_positions.length > 0) {
-      store.data.process_activity_positions = (store.data.process_activity_positions || []).filter(pap => pap.tenant_id !== empresaActiva.id).concat(data.process_activity_positions);
-    } else if (Array.isArray(activitiesList) && activitiesList.length > 0 && Array.isArray(data.processes)) {
-      const rebuiltPaps = [];
-      activitiesList.forEach(act => {
-        const proc = data.processes.find(p => p.id === act.process_id);
-        if (proc && proc.leader_job_position_id) {
-          rebuiltPaps.push({
-            id: `pap-${act.id}-${proc.leader_job_position_id}`,
-            tenant_id: empresaActiva.id,
-            process_activity_id: act.id,
-            job_position_id: proc.leader_job_position_id,
-            role_in_activity: act.phva_phase === 'Verificar' ? 'Supervisor' : 'Responsable_Ejecutor',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          });
-        }
-      });
-      if (rebuiltPaps.length > 0) {
-        store.data.process_activity_positions = (store.data.process_activity_positions || []).filter(pap => pap.tenant_id !== empresaActiva.id).concat(rebuiltPaps);
-      }
-    }
-    store.saveToStorage();
-
-    document.getElementById('modal-asistente-mapa-ia')?.classList.add('hidden');
-    await renderProcessMap();
-
-    const numProc = (data.processes || []).length;
-    const numCargos = (data.job_positions || []).length;
-    if (window.mostrarNotificacion) {
-      window.mostrarNotificacion(`✨ ¡Mapa de Procesos SIPOC generado con éxito! ${numProc} procesos y ${numCargos} cargos estructurados.`, 'success');
-    } else {
-      alert(`✨ ¡Mapa de Procesos SIPOC generado con éxito! Se estructuraron ${numProc} procesos, ${activitiesList.length} actividades PHVA y ${numCargos} cargos.`);
-    }
-  } catch (err) {
-    console.error("Error al sugerir mapa con IA:", err);
-    alert("No fue posible generar el mapa con IA: " + err.message);
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = originalText;
-  }
 };
 
 window.abrirModalProceso = function(procesoId = null) {
@@ -5164,39 +4731,6 @@ window.cargarCargosSugeridosPorSector = function() {
 // GESTIÓN TÉCNICA DE MATRIZ DE EPP Y DOTACIÓN POR CARGO (BLOQUE 2)
 // Normativa: Ley 9/1979, Res. 2400/1979, Dec. 1072/2015, Res. 0312/2019 Estándar 4.2.6
 // =============================================================================
-
-window.sugerirMatrizEppConIA = async function(cargoId, cargoTitle) {
-  try {
-    if (window.mostrarNotificacion) {
-      window.mostrarNotificacion(`Analizando actividades, herramientas y peligros de "${cargoTitle}" con IA...`, "info");
-    }
-
-    const suggestions = await store.suggestEppMatrixWithAI(cargoId, cargoTitle);
-    if (!suggestions || suggestions.length === 0) {
-      alert("No se pudieron obtener sugerencias automáticas. Puedes añadir elementos manualmente desde el catálogo maestro.");
-      return;
-    }
-
-    await store.saveJobPositionEppMatrix(cargoId, suggestions);
-
-    const configCargo = store.getPerfilCargo(cargoTitle) || { id: cargoId, cargo: cargoTitle };
-    configCargo.matrizEpp = {
-      ...(configCargo.matrizEpp || {}),
-      eppRequeridos: suggestions.map(s => s.item_name),
-      normasTecnicas: [...new Set(suggestions.map(s => s.technical_standard).filter(Boolean))].join(', '),
-      frecuenciaReposicion: 'Dotación legal cuatrimestral (30 de Abril, 31 de Agosto y 20 de Diciembre - Art. 230 CST) y reposición inmediata de EPP por deterioro (Ley 9/1979).'
-    };
-    store.guardarPerfilCargo(configCargo);
-
-    if (window.mostrarNotificacion) {
-      window.mostrarNotificacion(`✓ Matriz de EPP y Dotación para "${cargoTitle}" configurada con IA (${suggestions.length} elementos).`, "success");
-    }
-    renderProcessMap();
-  } catch (err) {
-    console.error("Error al sugerir matriz de EPP con IA:", err);
-    alert("Error al sugerir matriz de EPP: " + err.message);
-  }
-};
 
 window.abrirModalAgregarItemCatalogoAMatriz = async function(cargoId, cargoTitle) {
   let catalog = store.getEppCatalog();

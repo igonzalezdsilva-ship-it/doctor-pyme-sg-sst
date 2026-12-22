@@ -5600,8 +5600,8 @@ class Store {
     const emp = this.getEmpresa(targetCid);
     if (!emp) return { paso1: 0, paso2: 0, paso3: 0, paso4: 0, total: 0 };
 
-    // Paso 1: Perfil y ADN de la Empresa (con Asistente IA)
-    const paso1Completado = !!(emp.company_description && emp.operational_how_it_works && emp.ai_context_summary);
+    // Paso 1: Perfil y Caracterización de la Empresa
+    const paso1Completado = !!(emp.company_description && emp.operational_how_it_works);
 
     // Paso 2: Mapa de Procesos y Caracterización SIPOC/PHVA
     const procs = (this.data.processes || []).filter(p => p.tenant_id === targetCid);
@@ -6439,30 +6439,6 @@ class Store {
     this.saveToStorage();
     this.notify();
     return newItems;
-  }
-
-  async suggestEppMatrixWithAI(jobPositionId, cargoTitle, companyId = null) {
-    const targetCid = companyId || this.getEmpresaActivaId();
-    try {
-      const res = await fetch('/api/epp/ai-suggest-matrix', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          job_position_id: jobPositionId,
-          cargo_title: cargoTitle,
-          tenant_id: targetCid
-        })
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json && Array.isArray(json.suggestions)) {
-          return json.suggestions;
-        }
-      }
-    } catch (e) {
-      console.warn("AI suggest EPP failed:", e);
-    }
-    return [];
   }
 
   getEppDeliveries(employeeId = null, companyId = null) {

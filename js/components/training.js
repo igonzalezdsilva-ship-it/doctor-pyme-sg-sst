@@ -5,7 +5,6 @@
 // =============================================================================
 
 import { store } from '../store.js';
-import { generarTemarioCapacitacion, generarCuestionarioCapacitacion } from '../services/geminiService.js';
 import { imprimirRegistroCapacitacionDOC10, imprimirEvaluacionCapacitacionDOC16 } from '../services/trainingReports.js';
 import { uploadOptimizedFile, showOptimizationFeedback } from '../services/fileOptimizer.js';
 
@@ -471,9 +470,6 @@ export function abrirQuizBuilder(capId) {
           Configura hasta <strong>7 preguntas de opción múltiple con única respuesta</strong> (A, B, C, D). Marca con el radio button cuál es la <strong>respuesta correcta</strong>.
         </p>
         <div class="flex items-center gap-2">
-          <button type="button" id="btn-autogenerar-ia-qb" class="px-3 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-lg text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer">
-            <span>✨ Autogenerar 7 Preguntas con Gemini Pro</span>
-          </button>
           <span class="text-xs font-bold text-purple-700 bg-white px-2.5 py-1 rounded-md border border-purple-200 shadow-2xs">
             7 de 7 Preguntas
           </span>
@@ -546,51 +542,6 @@ export function abrirQuizBuilder(capId) {
 
   document.getElementById('btn-cerrar-qb').onclick = () => modal.remove();
   document.getElementById('btn-cancelar-qb').onclick = () => modal.remove();
-
-  const btnAutoIA = document.getElementById('btn-autogenerar-ia-qb');
-  if (btnAutoIA) {
-    btnAutoIA.onclick = async () => {
-      btnAutoIA.disabled = true;
-      btnAutoIA.innerHTML = '<span>⏳ Generando 7 preguntas con Gemini Pro...</span>';
-      try {
-        const res = await generarCuestionarioCapacitacion(cap.tema, 7, store.getEmpresaActiva());
-        const listaIA = (res && Array.isArray(res.preguntas)) ? res.preguntas : [];
-        if (listaIA.length > 0) {
-          const bloques = modal.querySelectorAll('[data-question-index]');
-          bloques.forEach((bloque, idx) => {
-            const pIA = listaIA[idx];
-            if (!pIA) return;
-            const qTextEl = bloque.querySelector('.q-text');
-            if (qTextEl) qTextEl.value = pIA.pregunta || '';
-
-            const optInputs = bloque.querySelectorAll('.q-opt-input');
-            (pIA.opciones || []).forEach((opc, oIdx) => {
-              if (optInputs[oIdx]) {
-                const txt = typeof opc === 'object' ? opc.texto : String(opc).replace(/^[A-D]\)\s*/, '');
-                optInputs[oIdx].value = txt;
-              }
-            });
-
-            const correctLetter = (pIA.correcta || 'b').toLowerCase();
-            const mapIdx = { a: 0, b: 1, c: 2, d: 3 };
-            const targetIdx = (pIA.respuestaCorrecta !== undefined) ? pIA.respuestaCorrecta : (mapIdx[correctLetter] ?? 1);
-            const radios = bloque.querySelectorAll('.q-correct-radio');
-            radios.forEach((r, rIdx) => {
-              r.checked = (rIdx === targetIdx);
-            });
-
-            const justEl = bloque.querySelector('.q-just-input');
-            if (justEl) justEl.value = pIA.explicacion || pIA.justificacion || '';
-          });
-        }
-      } catch (err) {
-        console.error('Error al autogenerar preguntas con Gemini Pro:', err);
-      } finally {
-        btnAutoIA.disabled = false;
-        btnAutoIA.innerHTML = '<span>✨ Autogenerar 7 Preguntas con Gemini Pro</span>';
-      }
-    };
-  }
 
   document.getElementById('form-quiz-builder').onsubmit = (e) => {
     e.preventDefault();
