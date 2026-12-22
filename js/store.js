@@ -1284,13 +1284,11 @@ class Store {
       if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
         evidenceDB.guardarSnapshot(this.data).catch(() => {});
       }
-      this.notifySaveStatus({ status: 'ok', timestamp: this.lastSaved, serverSynced: this.serverSynced });
+      // Nunca anunciar 'ok' antes de recibir confirmación HTTP 200 del servidor
+      this.notifySaveStatus({ status: 'syncing', timestamp: this.lastSaved, serverSynced: false });
     } catch (e) {
-      console.warn("Advertencia al escribir en LocalStorage:", e);
-      if (typeof evidenceDB !== 'undefined' && evidenceDB.guardarSnapshot) {
-        evidenceDB.guardarSnapshot(this.data).catch(() => {});
-      }
-      this.notifySaveStatus({ status: 'warning', error: e?.message || "Almacenamiento restringido", timestamp: this.lastSaved });
+      console.warn("Advertencia al escribir caché local:", e);
+      this.notifySaveStatus({ status: 'syncing', timestamp: this.lastSaved, serverSynced: false });
     }
     this.enviarAlServidorFisico();
     this.notify();
@@ -1790,18 +1788,17 @@ class Store {
       this._saveTimeout = null;
       this._saveInFlight = true;
       try {
-        if (!this.data) return;
-        // Evitar que una sesión fresca en blanco sin sincronizar sobreescriba el servidor
+        if (!this.data) return { ok: false, error: 'Sin datos en memoria para guardar.' };
+        // Si aún no había sincronización inicial, sincronizar primero (fusionando cambios locales) y LUEGO persistir — nunca descartar el guardado
         if (!this.serverSynced) {
-          console.warn("Postergando guardado al servidor físico: esperando sincronización autoritativa inicial...");
+          console.warn("Sincronizando con el servidor antes de persistir cambios pendientes...");
           await this.sincronizarConServidorFisico();
-          return;
         }
 
-        // Blindaje anti-pérdida de evaluaciones para Ladrillos Ochoa Ltda.
+        // Blindaje anti-pérdida exclusivo para vigencia histórica 2025 de Ladrillos Ochoa Ltda. (nunca clonar a vigencias nuevas)
         const ochoaPrimary = this.data.evaluaciones?.['emp-1790438946268'];
         const ochoaAlias = this.data.evaluaciones?.['emp-004'];
-        ['2025', '2026'].forEach(yr => {
+        ['2025'].forEach(yr => {
           const countP = Object.keys(ochoaPrimary?.[yr] || {}).length;
           const countA = Object.keys(ochoaAlias?.[yr] || {}).length;
           if (countP < 60 && countA < 60 && EVALUACIONES_RECUPERADAS_AYER?.[yr]) {
@@ -1844,18 +1841,31 @@ class Store {
             bytes: resJson.bytes,
             backupCreated: resJson.backupCreated
           });
+          return { ok: true, ...resJson };
         } else {
+          const errBody = await resp.json().catch(() => ({}));
+          const errMsg = errBody?.error || errBody?.message || `Error HTTP ${resp.status} al persistir en el servidor.`;
           this.serverSynced = false;
-          this.syncState = 'offline';
+          this.syncState = 'error';
           this.pendingSync = true;
-          this.notifySaveStatus({ status: 'offline', serverSynced: false, timestamp: this.lastSaved });
+          this.notifySaveStatus({ status: 'error', error: errMsg, serverSynced: false, timestamp: this.lastSaved });
+          console.error('[PERSISTENCIA] Fallo al guardar en servidor:', errMsg);
+          if (typeof window !== 'undefined' && typeof window.mostrarNotificacion === 'function') {
+            window.mostrarNotificacion(`Error al guardar en el servidor: ${errMsg}`, 'error');
+          }
+          return { ok: false, error: errMsg };
         }
       } catch (e) {
+        const errMsg = e?.message || 'Error de conexión con el servidor.';
         this.serverSynced = false;
-        this.syncState = 'offline';
+        this.syncState = 'error';
         this.pendingSync = true;
-        this.notifySaveStatus({ status: 'offline', serverSynced: false, timestamp: this.lastSaved });
-        console.warn("Servidor físico desconectado, datos preservados en almacenamiento local:", e);
+        this.notifySaveStatus({ status: 'error', error: errMsg, serverSynced: false, timestamp: this.lastSaved });
+        console.error('[PERSISTENCIA] Error de red al guardar en servidor:', e);
+        if (typeof window !== 'undefined' && typeof window.mostrarNotificacion === 'function') {
+          window.mostrarNotificacion(`No se pudo confirmar el guardado en el servidor: ${errMsg}`, 'error');
+        }
+        return { ok: false, error: errMsg };
       } finally {
         this._saveInFlight = false;
       }
@@ -2325,9 +2335,12 @@ class Store {
     const cid = companyId || this.getEmpresaActivaId();
     const list = this.data.evidencias || [];
     return list.filter(ev => {
+      if (!ev || ev.deleted_at) return false;
       const matchComp = ev.companyId === cid || ((cid === 'emp-004' || cid === 'emp-1790438946268') && (ev.companyId === 'emp-1790438946268' || ev.companyId === 'emp-004'));
-      const matchAnio = anio ? (!ev.anio || String(ev.anio) === String(anio) || ev.anio === 'todos' || ev.anio === 'ambos') : true;
-      return matchComp && matchAnio;
+      if (!matchComp) return false;
+      if (!anio) return true;
+      const evYear = ev.anio ? String(ev.anio) : String(new Date(ev.fechaCargue || ev.fecha || '2025-01-01').getFullYear());
+      return evYear === String(anio);
     });
   }
 
@@ -2698,23 +2711,32 @@ class Store {
     }
   }
 
-  // --- CRUD PLAN DE TRABAJO ---
-  getPlanTrabajo(companyId = null) {
+  // --- CRUD PLAN DE TRABAJO (ESTRICTAMENTE ANUAL) ---
+  getPlanTrabajo(companyId = null, anio = null) {
     const cid = this.getSessionTenantLock() || companyId || this.getEmpresaActivaId();
+    const targetYear = String(anio || this.getAnioActivo());
     const lista = Array.isArray(this.data?.planTrabajo) ? this.data.planTrabajo : [];
-    if (cid === 'todas' && !this.getSessionTenantLock()) return lista;
-    return lista.filter(p => p && (p.companyId === cid || ((cid === 'emp-004' || cid === 'emp-1790438946268') && (p.companyId === 'emp-1790438946268' || p.companyId === 'emp-004'))));
+    return lista.filter(p => {
+      if (!p || p.deleted_at) return false;
+      const matchComp = (cid === 'todas' && !this.getSessionTenantLock()) || p.companyId === cid || ((cid === 'emp-004' || cid === 'emp-1790438946268') && (p.companyId === 'emp-1790438946268' || p.companyId === 'emp-004'));
+      if (!matchComp) return false;
+      const pYear = p.anio ? String(p.anio) : (p.fechaLimite && /^\d{4}/.test(String(p.fechaLimite)) ? String(p.fechaLimite).slice(0, 4) : '2025');
+      return pYear === targetYear;
+    });
   }
 
   saveActividadPAT(actividadData) {
     if (!Array.isArray(this.data.planTrabajo)) this.data.planTrabajo = [];
+    const targetYear = String(actividadData.anio || this.getAnioActivo());
     if (actividadData.id) {
-      this.data.planTrabajo = this.data.planTrabajo.map(p => p.id === actividadData.id ? { ...p, ...actividadData } : p);
+      this.data.planTrabajo = this.data.planTrabajo.map(p => p.id === actividadData.id ? { ...p, ...actividadData, anio: targetYear, updatedAt: new Date().toISOString() } : p);
     } else {
       const newAct = {
         ...actividadData,
         id: 'pat-' + Date.now(),
-        companyId: this.getSessionTenantLock() || actividadData.companyId || this.getEmpresaActivaId()
+        anio: targetYear,
+        companyId: this.getSessionTenantLock() || actividadData.companyId || this.getEmpresaActivaId(),
+        createdAt: new Date().toISOString()
       };
       this.data.planTrabajo.push(newAct);
     }
@@ -2726,6 +2748,8 @@ class Store {
     if (confirm("¿Deseas eliminar esta actividad del plan de trabajo?")) {
       if (Array.isArray(this.data.planTrabajo)) {
         this.data.planTrabajo = this.data.planTrabajo.filter(p => p.id !== id);
+        this.data.deleted_records_vault = Array.isArray(this.data.deleted_records_vault) ? this.data.deleted_records_vault : [];
+        this.data.deleted_records_vault.push({ id, type: 'planTrabajo', deleted_at: new Date().toISOString() });
         this.saveToStorage();
         this.enviarAlServidorFisico(true);
         this.notify();
@@ -2733,23 +2757,32 @@ class Store {
     }
   }
 
-  // --- CRUD ACCIDENTES (ATEL) ---
-  getAccidentes(companyId = null) {
+  // --- CRUD ACCIDENTES (ATEL - ESTRICTAMENTE ANUAL) ---
+  getAccidentes(companyId = null, anio = null) {
     const cid = this.getSessionTenantLock() || companyId || this.getEmpresaActivaId();
+    const targetYear = String(anio || this.getAnioActivo());
     const lista = Array.isArray(this.data?.accidentes) ? this.data.accidentes : [];
-    if (cid === 'todas' && !this.getSessionTenantLock()) return lista;
-    return lista.filter(a => a && (a.companyId === cid || ((cid === 'emp-004' || cid === 'emp-1790438946268') && (a.companyId === 'emp-1790438946268' || a.companyId === 'emp-004'))));
+    return lista.filter(a => {
+      if (!a || a.deleted_at) return false;
+      const matchComp = (cid === 'todas' && !this.getSessionTenantLock()) || a.companyId === cid || ((cid === 'emp-004' || cid === 'emp-1790438946268') && (a.companyId === 'emp-1790438946268' || a.companyId === 'emp-004'));
+      if (!matchComp) return false;
+      const aYear = a.anio ? String(a.anio) : (a.fecha && /^\d{4}/.test(String(a.fecha)) ? String(a.fecha).slice(0, 4) : '2025');
+      return aYear === targetYear;
+    });
   }
 
   saveAccidente(accidenteData) {
     if (!Array.isArray(this.data.accidentes)) this.data.accidentes = [];
+    const targetYear = String(accidenteData.anio || (accidenteData.fecha && /^\d{4}/.test(String(accidenteData.fecha)) ? String(accidenteData.fecha).slice(0, 4) : this.getAnioActivo()));
     if (accidenteData.id) {
-      this.data.accidentes = this.data.accidentes.map(a => a.id === accidenteData.id ? { ...a, ...accidenteData } : a);
+      this.data.accidentes = this.data.accidentes.map(a => a.id === accidenteData.id ? { ...a, ...accidenteData, anio: targetYear, updatedAt: new Date().toISOString() } : a);
     } else {
       const newAcc = {
         ...accidenteData,
         id: 'acc-' + Date.now(),
-        companyId: this.getSessionTenantLock() || accidenteData.companyId || this.getEmpresaActivaId()
+        anio: targetYear,
+        companyId: this.getSessionTenantLock() || accidenteData.companyId || this.getEmpresaActivaId(),
+        createdAt: new Date().toISOString()
       };
       this.data.accidentes.push(newAcc);
     }
@@ -2761,6 +2794,8 @@ class Store {
     if (confirm("¿Deseas eliminar este registro de accidente?")) {
       if (Array.isArray(this.data.accidentes)) {
         this.data.accidentes = this.data.accidentes.filter(a => a.id !== id);
+        this.data.deleted_records_vault = Array.isArray(this.data.deleted_records_vault) ? this.data.deleted_records_vault : [];
+        this.data.deleted_records_vault.push({ id, type: 'accidentes', deleted_at: new Date().toISOString() });
         this.saveToStorage();
         this.enviarAlServidorFisico(true);
         this.notify();
@@ -2806,7 +2841,7 @@ class Store {
     return Array.from(aniosSet).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
   }
 
-  abrirNuevoAnio(companyId, nuevoAnio, { copiarDeAnioAnterior = true, anioOrigen = null } = {}) {
+  abrirNuevoAnio(companyId, nuevoAnio) {
     const cid = companyId || this.empresaActivaId;
     if (!cid || cid === 'todas') return false;
     const strAnio = String(nuevoAnio).trim();
@@ -2816,28 +2851,34 @@ class Store {
     if (!this.data.evaluaciones) this.data.evaluaciones = {};
     if (!this.data.evaluaciones[cid]) this.data.evaluaciones[cid] = {};
 
-    const anioBase = anioOrigen || (parseInt(strAnio, 10) - 1).toString();
-    const evalBase = this.data.evaluaciones[cid][anioBase] || this.data.evaluaciones[cid]['2025'] || {};
-
+    // REGLA ESTRICTA: Un año nuevo en SST nace 100% EN BLANCO (0% avance, sin evidencias ni respuestas del año anterior)
     if (!this.data.evaluaciones[cid][strAnio]) {
       this.data.evaluaciones[cid][strAnio] = {};
     }
 
-    if (copiarDeAnioAnterior && Object.keys(evalBase).length > 0) {
-      Object.keys(evalBase).forEach(numeral => {
-        const item = evalBase[numeral];
-        this.data.evaluaciones[cid][strAnio][numeral] = {
-          estado: item.estado || 'PENDIENTE',
-          justificacion: item.justificacion || '',
-          planAccion: '',
-          linkGuia: item.linkGuia || '',
-          updatedAt: new Date().toISOString()
-        };
+    // Única excepción controlada: si load_base_repository === true, vincular solo plantillas guía en blanco en `fuentes`
+    const empresaActual = this.getEmpresa(cid);
+    if (empresaActual && empresaActual.load_base_repository === true) {
+      this.vincularRepositorioBaseAEmpresa(cid, strAnio);
+    }
+
+    // Persistir creación de vigencia en el servidor autoritativo
+    if (typeof fetch !== 'undefined') {
+      const authHeaders = (typeof window !== 'undefined' && window.auth?.getAuthHeaders)
+        ? window.auth.getAuthHeaders({ 'Content-Type': 'application/json' })
+        : { 'Content-Type': 'application/json' };
+      fetch(this.getApiUrl(`/tenants/${encodeURIComponent(cid)}/sst/vigencias`), {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ year: strAnio })
+      }).catch((err) => {
+        console.error('[SST] Error registrando nueva vigencia en servidor:', err);
       });
     }
 
     this.setAnioActivo(strAnio);
     this.saveToStorage();
+    this.enviarAlServidorFisico(true);
     return true;
   }
 
@@ -2867,13 +2908,11 @@ class Store {
       const countCurrent = Object.keys(this.data.evaluaciones[cid][year] || {}).length;
       const countAlias = Object.keys(this.data.evaluaciones[aliasId][year] || {}).length;
 
-      // BLINDAJE INQUEBRANTABLE: Si el año tiene menos de 60 numerales evaluados, auto-hidratar de inmediato
+      // Solo restaurar respaldo histórico para la vigencia exacta 2025 — NUNCA clonar 2025 hacia vigencias nuevas (2026, 2027+)
       if (countCurrent < 60) {
         if (countAlias >= 60) {
           this.data.evaluaciones[cid][year] = JSON.parse(JSON.stringify(this.data.evaluaciones[aliasId][year]));
-        } else if (EVALUACIONES_RECUPERADAS_AYER && EVALUACIONES_RECUPERADAS_AYER[year]) {
-          this.data.evaluaciones[cid][year] = JSON.parse(JSON.stringify(EVALUACIONES_RECUPERADAS_AYER[year]));
-        } else if (EVALUACIONES_RECUPERADAS_AYER && EVALUACIONES_RECUPERADAS_AYER['2025']) {
+        } else if (year === '2025' && EVALUACIONES_RECUPERADAS_AYER && EVALUACIONES_RECUPERADAS_AYER['2025']) {
           this.data.evaluaciones[cid][year] = JSON.parse(JSON.stringify(EVALUACIONES_RECUPERADAS_AYER['2025']));
         }
       }
@@ -6634,23 +6673,11 @@ class Store {
   getBudgetItems(companyId = null, year = null) {
     if (!this.data) return [];
     const targetCid = companyId || this.getEmpresaActivaId();
-    const targetYear = String(year || this.getAnioActivo() || '2026');
+    const targetYear = String(year || this.getAnioActivo() || new Date().getFullYear());
     this.data.budget_items = this.data.budget_items || [];
     
-    let filtered = this.data.budget_items.filter(it => (it.empresaId === targetCid || it.tenant_id === targetCid) && String(it.anio) === targetYear);
-    if (filtered.length === 0) {
-      const itemsBase = [
-        { id: `bg-${targetCid}-1`, empresaId: targetCid, tenant_id: targetCid, anio: targetYear, codigo: 'PRE-SST-01', nombre: 'Exámenes Médicos Ocupacionales (Ingreso / Periódicos)', categoria: 'Medicina Preventiva', valorPresupuestado: 4500000, valorEjecutado: 3200000, mes: 'Febrero', facturaNumero: 'FE-88902', proveedor: 'Ocupasalud SAS', soporteUrl: '/uploads/factura_medica_demo.pdf' },
-        { id: `bg-${targetCid}-2`, empresaId: targetCid, tenant_id: targetCid, anio: targetYear, codigo: 'PRE-SST-02', nombre: 'Dotación de EPP Certificados y Trabajo Seguro', categoria: 'Seguridad Industrial', valorPresupuestado: 6800000, valorEjecutado: 6800000, mes: 'Marzo', facturaNumero: 'F-10293', proveedor: 'Dotaciones Industriales del Oriente', soporteUrl: '/uploads/factura_epp_demo.pdf' },
-        { id: `bg-${targetCid}-3`, empresaId: targetCid, tenant_id: targetCid, anio: targetYear, codigo: 'PRE-SST-03', nombre: 'Mantenimiento Preventivo de Maquinaria y Equipos Críticos', categoria: 'Mantenimiento', valorPresupuestado: 8500000, valorEjecutado: 4200000, mes: 'Mayo', facturaNumero: 'MTTO-2026-04', proveedor: 'TecnoMecánica Industrial', soporteUrl: '' },
-        { id: `bg-${targetCid}-4`, empresaId: targetCid, tenant_id: targetCid, anio: targetYear, codigo: 'PRE-SST-04', nombre: 'Capacitaciones, Alturas y Brigada de Emergencia', categoria: 'Capacitación y Formación', valorPresupuestado: 3200000, valorEjecutado: 1800000, mes: 'Abril', facturaNumero: 'CAP-7712', proveedor: 'Centro de Entrenamiento en Alturas', soporteUrl: '' },
-        { id: `bg-${targetCid}-5`, empresaId: targetCid, tenant_id: targetCid, anio: targetYear, codigo: 'PRE-SST-05', nombre: 'Recarga y Mantenimiento de Extintores Red Contra Incendios', categoria: 'Emergencias', valorPresupuestado: 1200000, valorEjecutado: 1200000, mes: 'Enero', facturaNumero: 'EXT-4401', proveedor: 'FuegoSeguro Ltda', soporteUrl: '' }
-      ];
-      this.data.budget_items.push(...itemsBase);
-      this.saveToStorage();
-      return itemsBase;
-    }
-    return filtered;
+    // Estrictamente anual y en blanco por defecto: nunca inyectar rubros demo en vigencias nuevas
+    return this.data.budget_items.filter(it => it && !it.deleted_at && (it.empresaId === targetCid || it.tenant_id === targetCid) && String(it.anio) === targetYear);
   }
 
   saveBudgetItem(item) {
@@ -6669,7 +6696,10 @@ class Store {
   deleteBudgetItem(itemId) {
     if (!this.data || !this.data.budget_items) return false;
     this.data.budget_items = this.data.budget_items.filter(b => b.id !== itemId);
+    this.data.deleted_records_vault = Array.isArray(this.data.deleted_records_vault) ? this.data.deleted_records_vault : [];
+    this.data.deleted_records_vault.push({ id: itemId, type: 'budget_items', deleted_at: new Date().toISOString() });
     this.saveToStorage();
+    this.enviarAlServidorFisico(true);
     return true;
   }
 

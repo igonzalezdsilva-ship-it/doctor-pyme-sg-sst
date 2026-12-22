@@ -1638,9 +1638,31 @@ def merge_database_safely(existing_db, incoming_payload)
     end
   end
 
-  # 4. Proteger Evidencias si no se enviaron
-  if existing_db['evidencias'].is_a?(Array) && (!merged['evidencias'].is_a?(Array) || merged['evidencias'].empty?)
+  # 3.9 Construir conjunto de registros eliminados (Soft Delete + deleted_records_vault) para impedir resurrección
+  deleted_vault_entries = []
+  [existing_db['deleted_records_vault'], merged['deleted_records_vault']].each do |vault|
+    next unless vault.is_a?(Array)
+    vault.each { |v| deleted_vault_entries << v if v.is_a?(Hash) && v['id'] }
+  end
+  vault_dedup = {}
+  deleted_vault_entries.each { |v| vault_dedup["#{v['type'] || 'record'}:#{v['id']}"] = v }
+  merged['deleted_records_vault'] = vault_dedup.values
+  deleted_id_set = merged['deleted_records_vault'].map { |v| v['id'].to_s }.to_set
+
+  # 4. Proteger Evidencias respetando Soft Delete (deleted_at) y eliminaciones explícitas
+  if existing_db['evidencias'].is_a?(Array) && merged['evidencias'].nil?
     merged['evidencias'] = existing_db['evidencias']
+  elsif existing_db['evidencias'].is_a?(Array) && merged['evidencias'].is_a?(Array)
+    incoming_ev_ids = merged['evidencias'].map { |r| r.is_a?(Hash) ? r['id'] : nil }.compact.to_set
+    incoming_ev_tenants = merged['evidencias'].map { |r| r.is_a?(Hash) ? (r['companyId'] || r['tenant_id']) : nil }.compact.to_set
+    existing_db['evidencias'].each do |orig_ev|
+      next unless orig_ev.is_a?(Hash) && orig_ev['id']
+      next if deleted_id_set.include?(orig_ev['id'].to_s) || orig_ev['deleted_at']
+      ev_tenant = orig_ev['companyId'] || orig_ev['tenant_id']
+      if !incoming_ev_ids.include?(orig_ev['id']) && !incoming_ev_tenants.include?(ev_tenant)
+        merged['evidencias'] << orig_ev
+      end
+    end
   end
 
   # 4.1 Super Administradores: respetar la lista recibida si es válida
@@ -1648,21 +1670,31 @@ def merge_database_safely(existing_db, incoming_payload)
     merged['super_admins'] = existing_db['super_admins']
   end
 
-  # 5. Proteger colecciones operativas y tablas multitenant RLS: preservar registros existentes si el cliente no envió la clave o envió scope parcial
-  ['tenants', 'users', 'user_tenant_memberships', 'matriz', 'planTrabajo', 'accidentes', 'trabajadores', 'perfiles_cargo', 'tools_inventory', 'tools_sst', 'tools_maintenance_plan', 'tools_assignments', 'tools_interventions_log', 'data_privacy_consents', 'legal_policy_versions', 'process_maps', 'processes', 'process_activities', 'job_positions', 'process_activity_positions', 'job_position_documents', 'capacitaciones', 'worker_evaluations', 'epp_dotacion_catalog', 'job_position_epp_matrix', 'epp_dotacion_deliveries', 'epp_dotacion_delivery_items', 'sst_committees', 'sst_committee_members', 'sst_committee_meetings', 'sst_committee_tasks', 'ccl_convivencia_reports'].each do |col|
+  # 5. Proteger colecciones operativas y tablas multitenant RLS: preservar otros tenants sin resucitar registros eliminados
+  ['tenants', 'users', 'user_tenant_memberships', 'matriz', 'planTrabajo', 'budget_items', 'accidentes', 'trabajadores', 'perfiles_cargo', 'tools_inventory', 'tools_sst', 'tools_maintenance_plan', 'tools_assignments', 'tools_interventions_log', 'data_privacy_consents', 'legal_policy_versions', 'process_maps', 'processes', 'process_activities', 'job_positions', 'process_activity_positions', 'job_position_documents', 'capacitaciones', 'worker_evaluations', 'epp_dotacion_catalog', 'job_position_epp_matrix', 'epp_dotacion_deliveries', 'epp_dotacion_delivery_items', 'sst_committees', 'sst_committee_members', 'sst_committee_meetings', 'sst_committee_tasks', 'ccl_convivencia_reports'].each do |col|
     if existing_db[col].is_a?(Array) && merged[col].nil?
       merged[col] = existing_db[col]
     elsif existing_db[col].is_a?(Array) && merged[col].is_a?(Array)
       incoming_ids = merged[col].map { |r| r.is_a?(Hash) ? r['id'] : nil }.compact.to_set
-      incoming_tenants = merged[col].map { |r| r.is_a?(Hash) ? (r['companyId'] || r['tenant_id']) : nil }.compact.to_set
+      incoming_tenants = merged[col].map { |r| r.is_a?(Hash) ? (r['companyId'] || r['tenant_id'] || r['empresaId']) : nil }.compact.to_set
       existing_db[col].each do |orig_rec|
         next unless orig_rec.is_a?(Hash) && orig_rec['id']
-        rec_tenant = orig_rec['companyId'] || orig_rec['tenant_id']
-        if !incoming_ids.include?(orig_rec['id']) && (!incoming_tenants.include?(rec_tenant) || (merged['empresas'].is_a?(Array) && merged['empresas'].size == 1))
+        next if deleted_id_set.include?(orig_rec['id'].to_s) || orig_rec['deleted_at']
+        rec_tenant = orig_rec['companyId'] || orig_rec['tenant_id'] || orig_rec['empresaId']
+        if !incoming_ids.include?(orig_rec['id']) && rec_tenant && !incoming_tenants.include?(rec_tenant)
           merged[col] << orig_rec
         end
       end
     end
+  end
+
+  # 5.0 Preservar bitácora forense system_data_audit_log (append-only, últimos 1000 eventos)
+  if existing_db['system_data_audit_log'].is_a?(Array)
+    existing_aud = existing_db['system_data_audit_log']
+    incoming_aud = merged['system_data_audit_log'].is_a?(Array) ? merged['system_data_audit_log'] : []
+    seen_aud = {}
+    (existing_aud + incoming_aud).each { |a| seen_aud[a['id']] = a if a.is_a?(Hash) && a['id'] }
+    merged['system_data_audit_log'] = seen_aud.values.last(1000)
   end
 
   # 5.1 BLINDAJE INMUTABLE FORENSE (Ley 527 de 1999 & Ley 1581 de 2012):
@@ -2174,6 +2206,20 @@ mount_api(server, '/api/upload_evidence') do |req, res|
       with_db_write do |db|
         db['evidencias'] ||= []
         db['evidencias'] << evidencia_record
+        db['system_data_audit_log'] ||= []
+        audit_entry = {
+          'id' => "sda-#{Time.now.to_i}-#{SecureRandom.hex(4)}",
+          'tenant_id' => company_id,
+          'table_name' => 'evidencias',
+          'record_id' => unique_id,
+          'action' => 'INSERT',
+          'user_id' => payload['user_id'] || 'system',
+          'payload_snapshot' => { 'numeral' => numeral, 'anio' => anio, 'nombre' => nombre, 'file_id' => stored['id'], 'url' => url_path },
+          'created_at' => Time.now.utc.iso8601
+        }
+        db['system_data_audit_log'] << audit_entry
+        db['system_data_audit_log'] = db['system_data_audit_log'].last(1000)
+        SUPABASE_CLIENT.record_system_data_audit(audit_entry) if defined?(SUPABASE_CLIENT) && SUPABASE_CLIENT.respond_to?(:record_system_data_audit)
 
         target_cids = [company_id]
         target_cids << 'emp-004' if company_id == 'emp-1790438946268'
@@ -2273,7 +2319,29 @@ mount_api(server, '/api/delete_evidence') do |req, res|
           if found
             removed_ref = found['file_id'] || found['url']
             removed_cid = found['companyId'] || found['tenant_id']
-            db['evidencias'].reject! { |e| e['id'] == id }
+            now_iso = Time.now.utc.iso8601
+            found['deleted_at'] = now_iso
+            db['deleted_records_vault'] ||= []
+            db['deleted_records_vault'] << {
+              'id' => id,
+              'type' => 'evidencia',
+              'tenant_id' => removed_cid,
+              'deleted_at' => now_iso
+            }
+            db['system_data_audit_log'] ||= []
+            audit_entry = {
+              'id' => "sda-#{Time.now.to_i}-#{SecureRandom.hex(4)}",
+              'tenant_id' => removed_cid,
+              'table_name' => 'evidencias',
+              'record_id' => id.to_s,
+              'action' => 'SOFT_DELETE',
+              'user_id' => payload['user_id'] || 'system',
+              'payload_snapshot' => { 'nombre' => found['nombre'], 'numeral' => found['numeral'], 'anio' => found['anio'] },
+              'created_at' => now_iso
+            }
+            db['system_data_audit_log'] << audit_entry
+            db['system_data_audit_log'] = db['system_data_audit_log'].last(1000)
+            SUPABASE_CLIENT.record_system_data_audit(audit_entry) if defined?(SUPABASE_CLIENT) && SUPABASE_CLIENT.respond_to?(:record_system_data_audit)
           end
         end
       end
@@ -3179,6 +3247,84 @@ mount_api(server, '/api/tenants') do |req, res|
     res.status = 200
   elsif req.path =~ %r{\A(?:/sst)?/api/tenants/([^/]+)/minero-ambiental(?:/.*)?\z}
     MineroAmbientalAPI.handle(req, res, $1)
+  elsif req.path =~ %r{\A(?:/sst)?/api/tenants/([^/]+)/sst/vigencias(?:/(\d{4}))?\z}
+    tenant_id = $1
+    year_param = $2
+    begin
+      if req.request_method == 'POST'
+        payload = JSON.parse(req.body) rescue {}
+        yr = (year_param || payload['year'] || payload['anio']).to_s.strip
+        unless yr =~ /\A\d{4}\z/ && yr.to_i >= 2025 && yr.to_i <= 2100
+          res.status = 400
+          res['Content-Type'] = 'application/json; charset=utf-8'
+          res.body = { ok: false, error: 'Año de vigencia inválido (debe ser 4 dígitos >= 2025).' }.to_json
+        else
+          created_blank = false
+          with_db_write do |db|
+            db['evaluaciones'] ||= {}
+            db['evaluaciones'][tenant_id] ||= {}
+            # Regla estricta: un año nuevo en SST nace 100% EN BLANCO (prohibido clonar año anterior)
+            unless db['evaluaciones'][tenant_id].key?(yr)
+              db['evaluaciones'][tenant_id][yr] = {}
+              created_blank = true
+            end
+            db['system_data_audit_log'] ||= []
+            audit_entry = {
+              'id' => "sda-#{Time.now.to_i}-#{SecureRandom.hex(4)}",
+              'tenant_id' => tenant_id,
+              'table_name' => 'evaluaciones',
+              'record_id' => "#{tenant_id}:#{yr}",
+              'action' => 'NEW_YEAR_BLANK',
+              'user_id' => payload['user_id'] || 'system',
+              'payload_snapshot' => { 'year' => yr, 'created_blank' => created_blank },
+              'created_at' => Time.now.utc.iso8601
+            }
+            db['system_data_audit_log'] << audit_entry
+            db['system_data_audit_log'] = db['system_data_audit_log'].last(1000)
+            SUPABASE_CLIENT.record_system_data_audit(audit_entry) if defined?(SUPABASE_CLIENT) && SUPABASE_CLIENT.respond_to?(:record_system_data_audit)
+          end
+          res.status = 201
+          res['Content-Type'] = 'application/json; charset=utf-8'
+          res.body = { ok: true, tenant_id: tenant_id, year: yr, created_blank: created_blank, evaluations_count: 0, evidences_count: 0 }.to_json
+        end
+      elsif req.request_method == 'GET' && year_param
+        db = DoctorPyme::Persistence.load_json_safe(DB_FILE, {})
+        eval_map = db.dig('evaluaciones', tenant_id, year_param) || {}
+        evids = (db['evidencias'] || []).select { |e| e.is_a?(Hash) && (e['companyId'] == tenant_id || e['tenant_id'] == tenant_id) && e['anio'].to_s == year_param && !e['deleted_at'] }
+        pat = (db['planTrabajo'] || []).select { |p| p.is_a?(Hash) && (p['companyId'] == tenant_id || p['tenant_id'] == tenant_id) && p['anio'].to_s == year_param && !p['deleted_at'] }
+        budget = (db['budget_items'] || []).select { |b| b.is_a?(Hash) && (b['empresaId'] == tenant_id || b['tenant_id'] == tenant_id) && b['anio'].to_s == year_param && !b['deleted_at'] }
+        atel = (db['accidentes'] || []).select { |a| a.is_a?(Hash) && (a['companyId'] == tenant_id || a['tenant_id'] == tenant_id) && a['anio'].to_s == year_param && !a['deleted_at'] }
+        res.status = 200
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = {
+          ok: true,
+          tenant_id: tenant_id,
+          year: year_param,
+          evaluations_count: eval_map.size,
+          evidences_count: evids.size,
+          work_plan_count: pat.size,
+          budget_items_count: budget.size,
+          atel_count: atel.size
+        }.to_json
+      elsif req.request_method == 'DELETE' && year_param
+        with_db_write do |db|
+          if db['evaluaciones'].is_a?(Hash) && db['evaluaciones'][tenant_id].is_a?(Hash)
+            db['evaluaciones'][tenant_id].delete(year_param)
+          end
+        end
+        res.status = 200
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: true, tenant_id: tenant_id, year: year_param, deleted: true }.to_json
+      else
+        res.status = 405
+        res['Content-Type'] = 'application/json; charset=utf-8'
+        res.body = { ok: false, error: 'Método no permitido' }.to_json
+      end
+    rescue => err
+      res.status = 500
+      res['Content-Type'] = 'application/json; charset=utf-8'
+      res.body = { ok: false, error: err.message }.to_json
+    end
   elsif req.request_method == 'GET' && req.path =~ %r{\A(?:/sst)?/api/tenants/?\z}
     begin
       auth_header = req['Authorization'] || req['authorization'] || (req.query && req.query['token'])

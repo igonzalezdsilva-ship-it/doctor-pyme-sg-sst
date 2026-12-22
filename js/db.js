@@ -151,22 +151,28 @@ class EvidenceDB {
             sha256: uploadedFile.sha256
           })
         });
-        if (uploadResp.ok) {
-          const resJson = await uploadResp.json();
-          if (resJson && resJson.evidencia) {
-            evidencia = { ...evidencia, ...resJson.evidencia };
-            if (appStoreRef && appStoreRef.data) {
-              appStoreRef.data.evidencias = appStoreRef.data.evidencias || [];
-              appStoreRef.data.evidencias.push(resJson.evidencia);
-            }
+        if (!uploadResp.ok) {
+          const errJson = await uploadResp.json().catch(() => ({}));
+          const errMsg = errJson?.error || `Error HTTP ${uploadResp.status} registrando evidencia en el servidor.`;
+          if (typeof window !== 'undefined' && typeof window.mostrarNotificacion === 'function') {
+            window.mostrarNotificacion(`No se pudo guardar la evidencia en el servidor: ${errMsg}`, 'error');
+          }
+          throw new Error(errMsg);
+        }
+        const resJson = await uploadResp.json();
+        if (resJson && resJson.evidencia) {
+          evidencia = { ...evidencia, ...resJson.evidencia };
+          if (appStoreRef && appStoreRef.data) {
+            appStoreRef.data.evidencias = appStoreRef.data.evidencias || [];
+            appStoreRef.data.evidencias.push(resJson.evidencia);
           }
         }
       } catch (e) {
-        console.warn("Metadatos de evidencia sincronizados localmente:", e);
+        console.error("[PERSISTENCIA] Error guardando evidencia en el servidor:", e);
+        throw e;
       }
     } else if (!uploadedFile) {
-      // Fallback puramente offline si no existe fetch
-      evidencia.dataUrl = await readFileAsDataUrl(file);
+      throw new Error("No se pudo subir el archivo al almacenamiento central del servidor.");
     }
 
     if (this.db) {
@@ -204,7 +210,7 @@ class EvidenceDB {
 
   coincideAnio(regAnio, targetAnio) {
     if (!targetAnio || targetAnio === 'todos' || targetAnio === 'ambos') return true;
-    if (!regAnio || regAnio === 'todos' || regAnio === 'ambos') return true;
+    if (!regAnio) return String(targetAnio) === '2025';
     return String(regAnio) === String(targetAnio);
   }
 
@@ -252,19 +258,29 @@ class EvidenceDB {
 
   async eliminarEvidencia(id) {
     await this.init();
-    this.eliminarDeFallback(id);
     if (typeof fetch !== 'undefined') {
       const apiPath = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/sst')) ? '/sst/api/delete_evidence' : '/api/delete_evidence';
-      fetch(apiPath, {
+      const authHeaders = (typeof window !== 'undefined' && window.auth?.getAuthHeaders)
+        ? window.auth.getAuthHeaders({ 'Content-Type': 'application/json' })
+        : { 'Content-Type': 'application/json' };
+      const resp = await fetch(apiPath, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ id })
-      }).then(() => {
-        if (appStoreRef?.data?.evidencias) {
-          appStoreRef.data.evidencias = appStoreRef.data.evidencias.filter(e => e.id !== id);
+      });
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        const errMsg = errJson?.error || `Error HTTP ${resp.status} eliminando evidencia.`;
+        if (typeof window !== 'undefined' && typeof window.mostrarNotificacion === 'function') {
+          window.mostrarNotificacion(`No se pudo eliminar la evidencia en el servidor: ${errMsg}`, 'error');
         }
-      }).catch(() => {});
+        throw new Error(errMsg);
+      }
+      if (appStoreRef?.data?.evidencias) {
+        appStoreRef.data.evidencias = appStoreRef.data.evidencias.filter(e => e.id !== id);
+      }
     }
+    this.eliminarDeFallback(id);
 
     return new Promise((resolve) => {
       if (!this.db) return resolve(true);

@@ -397,6 +397,8 @@ window.cambiarEmpresaActiva = function(id) {
 
 window.cambiarAnioActivo = function(anio) {
   window._dpUserSelectedYear = true;
+  // Limpiar estado de render previo para evitar arrastre visual o escrituras cruzadas entre vigencias
+  lastRouteRenderState = { hash: null, companyId: null, year: null, miningLicensed: null };
   store.setAnioActivo(anio, { silent: true });
   actualizarSelectorAnioCabecera();
   window.mostrarNotificacion(`Vigencia cambiada al Año ${anio}`);
@@ -454,21 +456,9 @@ window.abrirModalNuevoAnio = function() {
           <p class="text-[11px] text-slate-500 mt-1">La plataforma gestiona vigencias históricas y actuales iniciando desde el año 2025.</p>
         </div>
 
-        <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-          <label class="flex items-start gap-2.5 cursor-pointer">
-            <input type="checkbox" id="check-copiar-base-anio" checked class="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500">
-            <div>
-              <span class="text-xs font-bold text-slate-800 block">Copiar estructura base y documentos guía del año anterior</span>
-              <span class="text-[11px] text-slate-500 block mt-0.5">Traspasa los enlaces a Google Docs/Sheets y justificaciones preliminares para agilizar la auditoría de la nueva vigencia.</span>
-            </div>
-          </label>
-
-          <div class="pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs">
-            <span class="text-slate-600 font-medium">Tomar base del año:</span>
-            <select id="select-anio-base-origen" class="px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-700">
-              ${anios.map(a => `<option value="${a}" ${a === anioActivo ? 'selected' : ''}>Año ${a}</option>`).join('')}
-            </select>
-          </div>
+        <div class="p-3.5 bg-teal-50/70 rounded-xl border border-teal-200 space-y-1">
+          <span class="text-xs font-bold text-teal-900 block">Inicio 100% en blanco para la nueva vigencia</span>
+          <span class="text-[11px] text-teal-800 block">El nuevo año se abrirá con 0% de avance, sin evidencias activas, sin actas ni presupuestos del año anterior. Si la empresa tiene habilitado el Repositorio Base, solo se vincularán las plantillas guía en blanco.</span>
         </div>
 
         <div class="flex items-center justify-end gap-2 pt-2">
@@ -485,8 +475,6 @@ window.abrirModalNuevoAnio = function() {
 
   document.getElementById('btn-confirmar-nuevo-anio').onclick = () => {
     const inputVal = document.getElementById('input-nuevo-anio-valor')?.value?.trim();
-    const copiarBase = document.getElementById('check-copiar-base-anio')?.checked;
-    const anioOrigen = document.getElementById('select-anio-base-origen')?.value;
 
     if (!inputVal || !/^\d{4}$/.test(inputVal) || parseInt(inputVal, 10) < 2025) {
       alert("Por favor ingresa un año válido de 4 dígitos a partir del 2025 (ej. 2026, 2027).");
@@ -494,7 +482,7 @@ window.abrirModalNuevoAnio = function() {
     }
 
     const cId = store.getEmpresaActivaId();
-    const ok = store.abrirNuevoAnio(cId, inputVal, { copiarDeAnioAnterior: copiarBase, anioOrigen });
+    const ok = store.abrirNuevoAnio(cId, inputVal);
     if (ok) {
       document.getElementById(modalId)?.remove();
       actualizarSelectorCabecera();

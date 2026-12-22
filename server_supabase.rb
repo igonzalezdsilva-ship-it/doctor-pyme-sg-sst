@@ -197,6 +197,28 @@ module DoctorPyme
       warn "⚠️ [SUPABASE] Aviso durante cierre limpio: #{e.message}"
     end
 
+    def record_system_data_audit(entry)
+      return false unless enabled? && entry.is_a?(Hash)
+      row = {
+        id: entry['id'] || entry[:id] || "sda-#{Time.now.to_i}-#{SecureRandom.hex(4)}",
+        tenant_id: entry['tenant_id'] || entry[:tenant_id],
+        table_name: (entry['table_name'] || entry[:table_name] || 'unknown').to_s,
+        record_id: (entry['record_id'] || entry[:record_id] || 'unknown').to_s,
+        action: (entry['action'] || entry[:action] || 'UPDATE').to_s,
+        user_id: entry['user_id'] || entry[:user_id],
+        payload_snapshot: entry['payload_snapshot'] || entry[:payload_snapshot] || {},
+        created_at: entry['created_at'] || entry[:created_at] || Time.now.utc.iso8601
+      }
+      Thread.new do
+        begin
+          rest_request(:post, 'system_data_audit_log', body: row.to_json, headers: { 'Prefer' => 'return=minimal' })
+        rescue => e
+          warn "⚠️ [SUPABASE] Aviso registrando system_data_audit_log: #{e.message}"
+        end
+      end
+      true
+    end
+
     # -------------------------------------------------------------------------
     # OPERACIONES SÍNCRONAS (RESPALDO INMEDIATO, RESTAURACIÓN Y MIGRACIÓN)
     # -------------------------------------------------------------------------
