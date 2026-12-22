@@ -2785,7 +2785,8 @@ class Store {
   }
 
   getAniosDisponibles(companyId = null) {
-    const aniosSet = new Set(['2025', '2026', String(new Date().getFullYear())]);
+    const currentYr = new Date().getFullYear();
+    const aniosSet = new Set(['2025', '2026', '2027', String(currentYr), String(currentYr + 1)]);
     const cid = companyId || this.empresaActivaId;
 
     if (cid && cid !== 'todas' && this.data?.evaluaciones?.[cid]) {

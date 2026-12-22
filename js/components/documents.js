@@ -290,7 +290,7 @@ export async function renderDocumentation() {
 
   const empresaActiva = store.getEmpresaActiva();
   const anioActivo = store.getAnioActivo();
-  const aniosDisponibles = store.getAniosDisponibles ? store.getAniosDisponibles(empresaActiva?.id) : ['2025', '2026'];
+  const aniosDisponibles = store.getAniosDisponibles ? store.getAniosDisponibles(empresaActiva?.id) : ['2025', '2026', '2027'];
 
   if (!empresaActiva) {
     container.innerHTML = `

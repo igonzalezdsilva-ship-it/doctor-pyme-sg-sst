@@ -1609,7 +1609,7 @@ def merge_database_safely(existing_db, incoming_payload)
     elsif ochoa_a.is_a?(Hash) && (!ochoa_p.is_a?(Hash) || ochoa_p.empty?)
       merged['evaluaciones']['emp-1790438946268'] = Marshal.load(Marshal.dump(ochoa_a))
     elsif ochoa_p.is_a?(Hash) && ochoa_a.is_a?(Hash)
-      ['2025', '2026'].each do |yr|
+      (ochoa_p.keys | ochoa_a.keys | ['2025', '2026', '2027']).each do |yr|
         len_p = (ochoa_p[yr] || {}).length
         len_a = (ochoa_a[yr] || {}).length
         if len_p >= len_a && len_p > 0
@@ -6045,7 +6045,7 @@ mount_api(server, '/api/worker/upload-folder-document') do |req, res|
         db['evaluaciones'] ||= {}
         target_cids.each do |cid|
           next unless db['evaluaciones'][cid]
-          [Time.now.year.to_s, '2025', '2026'].each do |yr|
+          [Time.now.year.to_s, '2025', '2026', '2027'].uniq.each do |yr|
             next unless db['evaluaciones'][cid][yr]
             item = db['evaluaciones'][cid][yr]['3.1.4'] ||= {}
             item['estado'] = 'CUMPLE'
@@ -6094,7 +6094,7 @@ mount_api(server, '/api/worker/upload-folder-document') do |req, res|
         db['evaluaciones'] ||= {}
         target_cids.each do |cid|
           next unless db['evaluaciones'][cid]
-          [Time.now.year.to_s, '2025', '2026'].each do |yr|
+          [Time.now.year.to_s, '2025', '2026', '2027'].uniq.each do |yr|
             next unless db['evaluaciones'][cid][yr]
             item = db['evaluaciones'][cid][yr]['1.1.3'] ||= {}
             item['estado'] = 'CUMPLE'
