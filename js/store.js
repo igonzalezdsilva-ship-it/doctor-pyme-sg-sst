@@ -12,7 +12,7 @@ import { evidenceDB, setEvidenceStoreRef } from './db.js';
 const STORAGE_KEY = 'SG_SST_APP_DATA_V1';
 const ACTIVE_COMPANY_KEY = 'SG_SST_ACTIVE_COMPANY_ID';
 const ACTIVE_YEAR_KEY = 'SG_SST_ACTIVE_YEAR';
-const ANIO_BASE_INICIAL = '2025';
+const ANIO_BASE_INICIAL = String(new Date().getFullYear());
 
 export const EVALUACIONES_RECUPERADAS_AYER = {
   "2025": {
@@ -1723,9 +1723,9 @@ class Store {
             }
           }
 
-          if (!this.anioActivo || !['2025', '2026'].includes(this.anioActivo)) {
-            this.anioActivo = '2025';
-            storage.setItem(ACTIVE_YEAR_KEY, '2025');
+          if (!this.anioActivo || !/^\d{4}$/.test(String(this.anioActivo))) {
+            this.anioActivo = ANIO_BASE_INICIAL;
+            storage.setItem(ACTIVE_YEAR_KEY, ANIO_BASE_INICIAL);
           }
 
           if (dataChanged) {
@@ -2785,7 +2785,7 @@ class Store {
   }
 
   getAniosDisponibles(companyId = null) {
-    const aniosSet = new Set(['2025', '2026']);
+    const aniosSet = new Set(['2025', '2026', String(new Date().getFullYear())]);
     const cid = companyId || this.empresaActivaId;
 
     if (cid && cid !== 'todas' && this.data?.evaluaciones?.[cid]) {

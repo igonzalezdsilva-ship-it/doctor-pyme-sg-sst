@@ -396,6 +396,7 @@ window.cambiarEmpresaActiva = function(id) {
 };
 
 window.cambiarAnioActivo = function(anio) {
+  window._dpUserSelectedYear = true;
   store.setAnioActivo(anio, { silent: true });
   actualizarSelectorAnioCabecera();
   window.mostrarNotificacion(`Vigencia cambiada al Año ${anio}`);

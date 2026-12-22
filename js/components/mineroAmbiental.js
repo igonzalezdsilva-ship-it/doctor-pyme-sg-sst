@@ -92,6 +92,7 @@ const PAYROLL_ORIGINS = [
 const state = {
   year: null,
   month: new Date().getMonth() + 1,
+  userSelectedYear: false,
   contableTab: 'RECURSOS_COMBUSTIBLE',
   respelView: 'month', // 'month' | 'annual'
   respelMetric: 'weight_kg', // 'weight_kg' | 'volume_m3' | 'quantity_generated'
@@ -169,11 +170,39 @@ async function readFileAsBase64(file) {
 }
 
 function getActiveYear() {
-  if (!state.year) {
-    const storeYr = parseInt(store.getAnioActivo?.() || new Date().getFullYear(), 10);
-    state.year = Number.isFinite(storeYr) ? storeYr : new Date().getFullYear();
+  const storeYr = parseInt(store.getAnioActivo?.() || new Date().getFullYear(), 10);
+  if (Number.isFinite(storeYr)) {
+    state.year = storeYr;
+  } else if (!state.year) {
+    state.year = new Date().getFullYear();
   }
   return state.year;
+}
+
+function overviewHasAnyData(overview) {
+  if (!overview) return false;
+  if ((overview.completed_blocks || 0) > 0) return true;
+  if (Array.isArray(overview.months)) {
+    return overview.months.some((m) => m && m.overall && m.overall !== 'empty');
+  }
+  return false;
+}
+
+async function resolveMineroYearIfEmpty(tenantId, year, overview) {
+  const currentYear = new Date().getFullYear();
+  if (state.userSelectedYear || window._dpUserSelectedYear || year >= currentYear || overviewHasAnyData(overview)) {
+    return null;
+  }
+  try {
+    const currentOverview = await apiFetch(tenantId, `/${currentYear}/overview`);
+    if (overviewHasAnyData(currentOverview)) {
+      state.year = currentYear;
+      if (store.setAnioActivo) store.setAnioActivo(String(currentYear), { silent: true });
+      if (typeof window.actualizarSelectorAnioCabecera === 'function') window.actualizarSelectorAnioCabecera();
+      return { year: currentYear, overview: currentOverview };
+    }
+  } catch { /* keep current year */ }
+  return null;
 }
 
 function resolveTenantForModule(container, renderCb) {
@@ -316,6 +345,7 @@ function renderWorkspaceHeader({ sectionKey, title, subtitle, tenant, overview, 
     bind(rootEl) {
       rootEl.querySelector('#ma-year-select')?.addEventListener('change', (e) => {
         state.year = parseInt(e.target.value, 10);
+        state.userSelectedYear = true;
         if (store.setAnioActivo) store.setAnioActivo(String(state.year), { silent: true });
         if (typeof window.actualizarSelectorAnioCabecera === 'function') window.actualizarSelectorAnioCabecera();
         onChangePeriod();
@@ -382,16 +412,25 @@ function beginMineroAsyncRender(container, sectionName, loadingText) {
 export async function renderMineroExplotacion(container) {
   const tenant = resolveTenantForModule(container, renderMineroExplotacion);
   if (!tenant) return;
-  const year = getActiveYear();
+  let year = getActiveYear();
 
   const renderSeq = beginMineroAsyncRender(container, 'explotacion', 'Cargando módulo de Explotación...');
 
   try {
-    const [overview, data] = await Promise.all([
+    let [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/explotacion`)
     ]);
     if (container._maRenderSeq !== renderSeq) return;
+
+    const fallback = await resolveMineroYearIfEmpty(tenant.id, year, overview);
+    if (container._maRenderSeq !== renderSeq) return;
+    if (fallback) {
+      year = fallback.year;
+      overview = fallback.overview;
+      data = await apiFetch(tenant.id, `/${year}/explotacion`);
+      if (container._maRenderSeq !== renderSeq) return;
+    }
 
     const current = data.months.find((m) => m.period_month === state.month) || data.months[0];
     const mTotal = Number(current.total_raw_clay_tons || 0);
@@ -683,16 +722,25 @@ export async function renderMineroExplotacion(container) {
 export async function renderMineroPersonal(container) {
   const tenant = resolveTenantForModule(container, renderMineroPersonal);
   if (!tenant) return;
-  const year = getActiveYear();
+  let year = getActiveYear();
 
   const renderSeq = beginMineroAsyncRender(container, 'personal', 'Cargando módulo de Personal...');
 
   try {
-    const [overview, data] = await Promise.all([
+    let [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/personal/${state.month}`)
     ]);
     if (container._maRenderSeq !== renderSeq) return;
+
+    const fallback = await resolveMineroYearIfEmpty(tenant.id, year, overview);
+    if (container._maRenderSeq !== renderSeq) return;
+    if (fallback) {
+      year = fallback.year;
+      overview = fallback.overview;
+      data = await apiFetch(tenant.id, `/${year}/personal/${state.month}`);
+      if (container._maRenderSeq !== renderSeq) return;
+    }
 
     const header = renderWorkspaceHeader({
       sectionKey: 'personal',
@@ -1348,7 +1396,7 @@ export async function renderMineroPersonal(container) {
 export async function renderMineroContable(container) {
   const tenant = resolveTenantForModule(container, renderMineroContable);
   if (!tenant) return;
-  const year = getActiveYear();
+  let year = getActiveYear();
   const block = state.contableTab;
   const categories = block === 'SST' ? SST_CATEGORIES : RECURSOS_CATEGORIES;
   const catLabelMap = Object.fromEntries([...RECURSOS_CATEGORIES, ...SST_CATEGORIES].map((c) => [c.code, c.label]));
@@ -1356,11 +1404,20 @@ export async function renderMineroContable(container) {
   const renderSeq = beginMineroAsyncRender(container, 'contable', 'Cargando módulo Contable...');
 
   try {
-    const [overview, data] = await Promise.all([
+    let [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/contable?month=${state.month}&block=${block}`)
     ]);
     if (container._maRenderSeq !== renderSeq) return;
+
+    const fallback = await resolveMineroYearIfEmpty(tenant.id, year, overview);
+    if (container._maRenderSeq !== renderSeq) return;
+    if (fallback) {
+      year = fallback.year;
+      overview = fallback.overview;
+      data = await apiFetch(tenant.id, `/${year}/contable?month=${state.month}&block=${block}`);
+      if (container._maRenderSeq !== renderSeq) return;
+    }
 
     const header = renderWorkspaceHeader({
       sectionKey: 'contable',
@@ -1629,16 +1686,25 @@ export async function renderMineroContable(container) {
 export async function renderMineroRespel(container) {
   const tenant = resolveTenantForModule(container, renderMineroRespel);
   if (!tenant) return;
-  const year = getActiveYear();
+  let year = getActiveYear();
 
   const renderSeq = beginMineroAsyncRender(container, 'respel', 'Cargando módulo RESPEL...');
 
   try {
-    const [overview, data] = await Promise.all([
+    let [overview, data] = await Promise.all([
       apiFetch(tenant.id, `/${year}/overview`),
       apiFetch(tenant.id, `/${year}/respel?month=${state.month}`)
     ]);
     if (container._maRenderSeq !== renderSeq) return;
+
+    const fallback = await resolveMineroYearIfEmpty(tenant.id, year, overview);
+    if (container._maRenderSeq !== renderSeq) return;
+    if (fallback) {
+      year = fallback.year;
+      overview = fallback.overview;
+      data = await apiFetch(tenant.id, `/${year}/respel?month=${state.month}`);
+      if (container._maRenderSeq !== renderSeq) return;
+    }
 
     const header = renderWorkspaceHeader({
       sectionKey: 'respel',
