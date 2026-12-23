@@ -534,10 +534,13 @@ module MineroAmbientalAPI
 
     # Hoja 2: INVENTARIO_INDIVIDUOS
     sh_inv = [
-      ['Codificación', 'Especie Común', 'Nombre Científico', 'Fecha de Siembra', 'Estado Fitosanitario', 'Altura Inicial (cm)', 'Altura Actual (cm)', 'Crecimiento (cm)', 'Repuesto', 'Último Mantenimiento', 'Responsable Últ. Visita', 'Registros Bitácora', 'N° Fotos', 'Observaciones'],
+      ['Codificación', 'Especie Común', 'Nombre Científico', 'Fecha de Siembra', 'Estado Fitosanitario', 'Altura Inicial (cm)', 'Altura Actual (cm)', 'Crecimiento (cm)', 'Repuesto', 'Rumbo', 'Latitud', 'Longitud', 'Último Mantenimiento', 'Responsable Últ. Visita', 'Registros Bitácora', 'N° Fotos', 'Observaciones'],
       *dash[:individuos].map do |i|
         h_ini = i['altura_inicial'].to_f.round(1)
         h_act = i['altura_actual'].to_f.round(1)
+        rumbo_str = [i['rumbo_grados'].to_s.strip, i['rumbo_direccion'].to_s.strip].reject(&:empty?).join(' ')
+        lat_str = [i['latitud'].to_s.strip, (i['latitud'].to_s.strip.empty? ? '' : i['latitud_direccion'].to_s.strip)].reject(&:empty?).join(' ')
+        lon_str = [i['longitud'].to_s.strip, (i['longitud'].to_s.strip.empty? ? '' : i['longitud_direccion'].to_s.strip)].reject(&:empty?).join(' ')
         [
           i['codificacion'],
           i['especie_comun'],
@@ -548,6 +551,9 @@ module MineroAmbientalAPI
           h_act,
           (h_act - h_ini).round(1),
           (i['estado_reposicion'] || i['estado_fitosanitario'] == 'REPUESTO') ? 'Sí' : 'No',
+          rumbo_str,
+          lat_str,
+          lon_str,
           i['ultimo_mantenimiento'].to_s,
           i['ultimo_responsable'].to_s,
           i['total_registros'].to_i,
@@ -2032,6 +2038,12 @@ module MineroAmbientalAPI
             'altura_actual' => h_act,
             'foto_principal_url' => foto_key,
             'estado_reposicion' => repuesto,
+            'rumbo_grados' => payload['rumbo_grados'].to_s.strip,
+            'rumbo_direccion' => payload['rumbo_direccion'].to_s.strip.upcase,
+            'latitud' => payload['latitud'].to_s.strip,
+            'latitud_direccion' => (payload['latitud_direccion'].to_s.strip.upcase.empty? ? 'N' : payload['latitud_direccion'].to_s.strip.upcase),
+            'longitud' => payload['longitud'].to_s.strip,
+            'longitud_direccion' => (payload['longitud_direccion'].to_s.strip.upcase.empty? ? 'O' : payload['longitud_direccion'].to_s.strip.upcase),
             'observaciones' => payload['observaciones'].to_s.strip,
             'created_by' => user_id,
             'created_at' => now_bogota,
@@ -2222,6 +2234,12 @@ module MineroAmbientalAPI
             'altura_actual' => h_act,
             'foto_principal_url' => foto_key,
             'estado_reposicion' => rep_flag,
+            'rumbo_grados' => payload.key?('rumbo_grados') ? payload['rumbo_grados'].to_s.strip : orig['rumbo_grados'].to_s,
+            'rumbo_direccion' => payload.key?('rumbo_direccion') ? payload['rumbo_direccion'].to_s.strip.upcase : orig['rumbo_direccion'].to_s,
+            'latitud' => payload.key?('latitud') ? payload['latitud'].to_s.strip : orig['latitud'].to_s,
+            'latitud_direccion' => payload.key?('latitud_direccion') ? payload['latitud_direccion'].to_s.strip.upcase : (orig['latitud_direccion'].to_s.empty? ? 'N' : orig['latitud_direccion'].to_s),
+            'longitud' => payload.key?('longitud') ? payload['longitud'].to_s.strip : orig['longitud'].to_s,
+            'longitud_direccion' => payload.key?('longitud_direccion') ? payload['longitud_direccion'].to_s.strip.upcase : (orig['longitud_direccion'].to_s.empty? ? 'O' : orig['longitud_direccion'].to_s),
             'observaciones' => payload.key?('observaciones') ? payload['observaciones'].to_s.strip : orig['observaciones'],
             'updated_at' => now_bogota
           )

@@ -16,6 +16,143 @@ const ESTADOS = [
 ];
 
 const MALEZA_TIPOS = ['Manual', 'Mecánico - Plateo'];
+const RUMBO_DIRECCIONES = [
+  ['', 'Dirección'],
+  ['N', 'N (Norte)'],
+  ['NE', 'NE (Noreste)'],
+  ['E', 'E (Este)'],
+  ['SE', 'SE (Sureste)'],
+  ['S', 'S (Sur)'],
+  ['SO', 'SO (Suroeste)'],
+  ['O', 'O (Oeste)'],
+  ['NO', 'NO (Noroeste)']
+];
+const LAT_DIRECCIONES = [
+  ['N', 'N (Norte)'],
+  ['S', 'S (Sur)']
+];
+const LON_DIRECCIONES = [
+  ['O', 'O (Oeste / W)'],
+  ['E', 'E (Este / E)']
+];
+
+function formatCoordenadasResumen(ind) {
+  if (!ind) return '';
+  const parts = [];
+  const rumbo = [String(ind.rumbo_grados || '').trim(), String(ind.rumbo_direccion || '').trim()].filter(Boolean).join(' ');
+  const lat = String(ind.latitud || '').trim();
+  const lon = String(ind.longitud || '').trim();
+  if (rumbo) parts.push(`Rumbo: ${rumbo}`);
+  if (lat) parts.push(`${lat} ${ind.latitud_direccion || 'N'}`);
+  if (lon) parts.push(`${lon} ${ind.longitud_direccion || 'O'}`);
+  return parts.join(' · ');
+}
+
+function renderCoordenadasBlocks(prefix, ind = {}) {
+  const rumboVal = esc(ind.rumbo_grados || '');
+  const rumboDir = String(ind.rumbo_direccion || '').toUpperCase();
+  const latVal = esc(ind.latitud || '');
+  const latDir = String(ind.latitud_direccion || 'N').toUpperCase();
+  const lonVal = esc(ind.longitud || '');
+  const lonDir = String(ind.longitud_direccion || 'O').toUpperCase();
+
+  return `
+    <div style="border:1px solid var(--border); border-radius:var(--radius); padding:0.75rem; background:var(--background); display:flex; flex-direction:column; gap:0.75rem;">
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+        <div>
+          <div style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Coordenadas de siembra (Georreferenciación)</div>
+          <div class="ma-hint" style="margin:0;">Registra Rumbo, Latitud y Longitud con su respectiva dirección cardinal.</div>
+        </div>
+        <button type="button" id="${prefix}-btn-gps" class="ma-btn-secondary" style="min-height:1.875rem; padding:0 0.625rem; font-size:0.75rem;">
+          📍 Usar GPS actual
+        </button>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(12rem, 1fr)); gap:0.625rem;">
+        <!-- Bloque 1: Rumbo -->
+        <div style="background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:0.625rem; display:flex; flex-direction:column; gap:0.375rem;">
+          <label for="${prefix}-rumbo-val" style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Rumbo</label>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.375rem;">
+            <input id="${prefix}-rumbo-val" type="text" value="${rumboVal}" placeholder="Ej. 45°" style="font-family:var(--font-mono); min-width:0;">
+            <select id="${prefix}-rumbo-dir" aria-label="Dirección del rumbo" style="min-width:0;">
+              ${RUMBO_DIRECCIONES.map(([code, lbl]) => `<option value="${code}" ${rumboDir === code ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <!-- Bloque 2: Latitud -->
+        <div style="background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:0.625rem; display:flex; flex-direction:column; gap:0.375rem;">
+          <label for="${prefix}-lat-val" style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Latitud</label>
+          <div style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:0.375rem;">
+            <input id="${prefix}-lat-val" type="text" value="${latVal}" placeholder="Ej. 4.570868" style="font-family:var(--font-mono); min-width:0;">
+            <select id="${prefix}-lat-dir" aria-label="Dirección de latitud" style="min-width:0;">
+              ${LAT_DIRECCIONES.map(([code, lbl]) => `<option value="${code}" ${latDir === code ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <!-- Bloque 3: Longitud -->
+        <div style="background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:0.625rem; display:flex; flex-direction:column; gap:0.375rem;">
+          <label for="${prefix}-lon-val" style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Longitud</label>
+          <div style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:0.375rem;">
+            <input id="${prefix}-lon-val" type="text" value="${lonVal}" placeholder="Ej. 74.297333" style="font-family:var(--font-mono); min-width:0;">
+            <select id="${prefix}-lon-dir" aria-label="Dirección de longitud" style="min-width:0;">
+              ${LON_DIRECCIONES.map(([code, lbl]) => `<option value="${code}" ${lonDir === code ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function bindCoordenadasGps(root, prefix) {
+  const btn = root.querySelector(`#${prefix}-btn-gps`);
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      notify('Tu navegador no soporta geolocalización GPS.', 'error');
+      return;
+    }
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Ubicando...';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const latInput = root.querySelector(`#${prefix}-lat-val`);
+        const latSel = root.querySelector(`#${prefix}-lat-dir`);
+        const lonInput = root.querySelector(`#${prefix}-lon-val`);
+        const lonSel = root.querySelector(`#${prefix}-lon-dir`);
+        if (latInput) latInput.value = Math.abs(lat).toFixed(6);
+        if (latSel) latSel.value = lat >= 0 ? 'N' : 'S';
+        if (lonInput) lonInput.value = Math.abs(lon).toFixed(6);
+        if (lonSel) lonSel.value = lon < 0 ? 'O' : 'E';
+        notify('Coordenadas GPS capturadas correctamente.');
+        btn.disabled = false;
+        btn.textContent = orig;
+      },
+      (err) => {
+        notify(`No se pudo obtener ubicación GPS: ${err.message}`, 'error');
+        btn.disabled = false;
+        btn.textContent = orig;
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+}
+
+function readCoordenadasValues(root, prefix) {
+  return {
+    rumbo_grados: root.querySelector(`#${prefix}-rumbo-val`)?.value.trim() || '',
+    rumbo_direccion: root.querySelector(`#${prefix}-rumbo-dir`)?.value || '',
+    latitud: root.querySelector(`#${prefix}-lat-val`)?.value.trim() || '',
+    latitud_direccion: root.querySelector(`#${prefix}-lat-dir`)?.value || 'N',
+    longitud: root.querySelector(`#${prefix}-lon-val`)?.value.trim() || '',
+    longitud_direccion: root.querySelector(`#${prefix}-lon-dir`)?.value || 'O'
+  };
+}
 const PODAS_TIPOS = ['Formación', 'Sanitaria'];
 
 const SVG_ICONS = {
@@ -416,6 +553,8 @@ function openNewIndividualDrawer(tenant, especies, preselectedSpecies, onSaved) 
           </div>
         </div>
 
+        ${renderCoordenadasBlocks('nt')}
+
         <div class="ma-field">
           <label for="nt-obs">Observaciones / ubicación en parcela</label>
           <textarea id="nt-obs" rows="2" placeholder="Ej. Polígono norte, tutor instalado, plateo inicial de 1 m"></textarea>
@@ -485,6 +624,8 @@ function openNewIndividualDrawer(tenant, especies, preselectedSpecies, onSaved) 
         }
       });
 
+      bindCoordenadasGps(root, 'nt');
+
       root.querySelector('#comp-form-new-tree').addEventListener('submit', async (e) => {
         e.preventDefault();
         const btn = root.querySelector('#nt-btn-save');
@@ -501,6 +642,7 @@ function openNewIndividualDrawer(tenant, especies, preselectedSpecies, onSaved) 
               altura_inicial: parseFloat(inpHini.value || '0') || 0,
               altura_actual: parseFloat(inpHact.value || inpHini.value || '0') || 0,
               estado_fitosanitario: root.querySelector('#nt-estado').value,
+              ...readCoordenadasValues(root, 'nt'),
               observaciones: root.querySelector('#nt-obs').value.trim(),
               foto_principal_base64: pendingPhoto?.base64 || null,
               foto_principal_name: pendingPhoto?.name || null
@@ -795,6 +937,7 @@ async function openIndividualBitacoraDrawer(tenant, indId, especies, onChanged) 
                   <input id="bm-hact" type="number" min="0" step="0.5" value="${Number(ind.altura_actual || 0)}">
                 </div>
               </div>
+              ${renderCoordenadasBlocks('bm', ind)}
               <div class="ma-form-grid">
                 <div class="ma-field">
                   <label for="bm-estado">Estado fitosanitario actual</label>
@@ -1031,6 +1174,8 @@ async function openIndividualBitacoraDrawer(tenant, indId, especies, onChanged) 
         if (sci) bmSci.value = sci;
       });
 
+      bindCoordenadasGps(bodyEl, 'bm');
+
       // Save master data
       bodyEl.querySelector('#bit-form-master')?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1048,6 +1193,7 @@ async function openIndividualBitacoraDrawer(tenant, indId, especies, onChanged) 
               altura_inicial: parseFloat(bodyEl.querySelector('#bm-hini').value || '0') || 0,
               altura_actual: parseFloat(bodyEl.querySelector('#bm-hact').value || '0') || 0,
               estado_fitosanitario: bodyEl.querySelector('#bm-estado').value,
+              ...readCoordenadasValues(bodyEl, 'bm'),
               observaciones: bodyEl.querySelector('#bm-obs').value.trim(),
               foto_principal_base64: pendingMainPhoto?.base64 || null,
               foto_principal_name: pendingMainPhoto?.name || null
@@ -1856,6 +2002,7 @@ function renderDashboardView(container, tenant, data) {
                   <td>
                     <div style="font-weight:600; color:var(--foreground);">${esc(ind.especie_comun)}</div>
                     <div class="comp-sci">${esc(ind.especie_cientifica)}</div>
+                    ${formatCoordenadasResumen(ind) ? `<div class="ma-hint" style="font-family:var(--font-mono); font-size:0.7rem; margin-top:0.15rem;">📍 ${esc(formatCoordenadasResumen(ind))}</div>` : ''}
                   </td>
                   <td class="tabular-nums">${esc(ind.fecha_siembra || '—')}</td>
                   <td>${estadoBadgeHtml(ind.estado_fitosanitario)}</td>
@@ -1897,6 +2044,7 @@ function renderDashboardView(container, tenant, data) {
               <div>Altura: <strong>${fmtNum(ind.altura_actual, 1)} cm</strong></div>
               <div>Últ. mant.: <strong>${esc(ind.ultimo_mantenimiento || 'Sin visitas')}</strong></div>
               <div>Bitácora: <strong>${ind.total_registros} reg · ${ind.total_fotos} fotos</strong></div>
+              ${formatCoordenadasResumen(ind) ? `<div style="grid-column:1 / -1; font-family:var(--font-mono); font-size:0.7rem;">📍 ${esc(formatCoordenadasResumen(ind))}</div>` : ''}
             </div>
             <button type="button" class="ma-btn-primary" style="width:100%; min-height:2.625rem;" data-open-bit="${esc(ind.id)}">
               ${icon('book', 15)} Ver Bitácora
