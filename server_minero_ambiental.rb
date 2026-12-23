@@ -534,7 +534,7 @@ module MineroAmbientalAPI
 
     # Hoja 2: INVENTARIO_INDIVIDUOS
     sh_inv = [
-      ['Codificación', 'Especie Común', 'Nombre Científico', 'Fecha de Siembra', 'Estado Fitosanitario', 'Altura Inicial (cm)', 'Altura Actual (cm)', 'Crecimiento (cm)', 'Repuesto', 'Rumbo', 'Latitud', 'Longitud', 'Último Mantenimiento', 'Responsable Últ. Visita', 'Registros Bitácora', 'N° Fotos', 'Observaciones'],
+      ['Codificación', 'Especie Común', 'Nombre Científico', 'Fecha de Siembra', 'Estado Fitosanitario', 'Altura Inicial (cm)', 'Altura Actual (cm)', 'Crecimiento (cm)', 'Repuesto', 'Rumbo', 'Latitud', 'Longitud', 'Precisión GPS (m)', 'Altitud (m)', 'Último Mantenimiento', 'Responsable Últ. Visita', 'Registros Bitácora', 'N° Fotos', 'Observaciones'],
       *dash[:individuos].map do |i|
         h_ini = i['altura_inicial'].to_f.round(1)
         h_act = i['altura_actual'].to_f.round(1)
@@ -554,6 +554,8 @@ module MineroAmbientalAPI
           rumbo_str,
           lat_str,
           lon_str,
+          i['gps_precision_m'].nil? ? '' : i['gps_precision_m'].to_f.round(1),
+          i['gps_altitud_m'].nil? ? '' : i['gps_altitud_m'].to_f.round(1),
           i['ultimo_mantenimiento'].to_s,
           i['ultimo_responsable'].to_s,
           i['total_registros'].to_i,
@@ -2044,6 +2046,9 @@ module MineroAmbientalAPI
             'latitud_direccion' => (payload['latitud_direccion'].to_s.strip.upcase.empty? ? 'N' : payload['latitud_direccion'].to_s.strip.upcase),
             'longitud' => payload['longitud'].to_s.strip,
             'longitud_direccion' => (payload['longitud_direccion'].to_s.strip.upcase.empty? ? 'O' : payload['longitud_direccion'].to_s.strip.upcase),
+            'gps_precision_m' => payload['gps_precision_m'].nil? || payload['gps_precision_m'].to_s.strip.empty? ? nil : payload['gps_precision_m'].to_f.round(1),
+            'gps_altitud_m' => payload['gps_altitud_m'].nil? || payload['gps_altitud_m'].to_s.strip.empty? ? nil : payload['gps_altitud_m'].to_f.round(1),
+            'gps_medido_at' => payload['gps_medido_at'].to_s.strip.empty? ? nil : payload['gps_medido_at'].to_s.strip,
             'observaciones' => payload['observaciones'].to_s.strip,
             'created_by' => user_id,
             'created_at' => now_bogota,
@@ -2240,6 +2245,9 @@ module MineroAmbientalAPI
             'latitud_direccion' => payload.key?('latitud_direccion') ? payload['latitud_direccion'].to_s.strip.upcase : (orig['latitud_direccion'].to_s.empty? ? 'N' : orig['latitud_direccion'].to_s),
             'longitud' => payload.key?('longitud') ? payload['longitud'].to_s.strip : orig['longitud'].to_s,
             'longitud_direccion' => payload.key?('longitud_direccion') ? payload['longitud_direccion'].to_s.strip.upcase : (orig['longitud_direccion'].to_s.empty? ? 'O' : orig['longitud_direccion'].to_s),
+            'gps_precision_m' => payload.key?('gps_precision_m') ? (payload['gps_precision_m'].nil? || payload['gps_precision_m'].to_s.strip.empty? ? nil : payload['gps_precision_m'].to_f.round(1)) : orig['gps_precision_m'],
+            'gps_altitud_m' => payload.key?('gps_altitud_m') ? (payload['gps_altitud_m'].nil? || payload['gps_altitud_m'].to_s.strip.empty? ? nil : payload['gps_altitud_m'].to_f.round(1)) : orig['gps_altitud_m'],
+            'gps_medido_at' => payload.key?('gps_medido_at') ? (payload['gps_medido_at'].to_s.strip.empty? ? nil : payload['gps_medido_at'].to_s.strip) : orig['gps_medido_at'],
             'observaciones' => payload.key?('observaciones') ? payload['observaciones'].to_s.strip : orig['observaciones'],
             'updated_at' => now_bogota
           )

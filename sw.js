@@ -3,7 +3,7 @@
 // Network-First para el shell y APIs, con fallback offline resistente a ?v=...
 // =============================================================================
 
-const CACHE_NAME = 'doctor-pyme-v3.25';
+const CACHE_NAME = 'doctor-pyme-v3.26';
 
 const ASSETS_TO_CACHE = [
   './',

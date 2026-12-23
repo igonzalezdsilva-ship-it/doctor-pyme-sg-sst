@@ -36,6 +36,13 @@ const LON_DIRECCIONES = [
   ['E', 'E (Este / E)']
 ];
 
+function headingToCardinal(deg) {
+  if (!Number.isFinite(deg)) return '';
+  const norm = ((deg % 360) + 360) % 360;
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+  return dirs[Math.round(norm / 45) % 8];
+}
+
 function formatCoordenadasResumen(ind) {
   if (!ind) return '';
   const parts = [];
@@ -45,6 +52,9 @@ function formatCoordenadasResumen(ind) {
   if (rumbo) parts.push(`Rumbo: ${rumbo}`);
   if (lat) parts.push(`${lat} ${ind.latitud_direccion || 'N'}`);
   if (lon) parts.push(`${lon} ${ind.longitud_direccion || 'O'}`);
+  if (ind.gps_precision_m !== null && ind.gps_precision_m !== undefined && ind.gps_precision_m !== '') {
+    parts.push(`±${Number(ind.gps_precision_m).toFixed(1)}m`);
+  }
   return parts.join(' · ');
 }
 
@@ -55,18 +65,39 @@ function renderCoordenadasBlocks(prefix, ind = {}) {
   const latDir = String(ind.latitud_direccion || 'N').toUpperCase();
   const lonVal = esc(ind.longitud || '');
   const lonDir = String(ind.longitud_direccion || 'O').toUpperCase();
+  const precVal = ind.gps_precision_m !== null && ind.gps_precision_m !== undefined && ind.gps_precision_m !== '' ? String(ind.gps_precision_m) : '';
+  const altVal = ind.gps_altitud_m !== null && ind.gps_altitud_m !== undefined && ind.gps_altitud_m !== '' ? String(ind.gps_altitud_m) : '';
+  const medAtVal = esc(ind.gps_medido_at || '');
 
   return `
     <div style="border:1px solid var(--border); border-radius:var(--radius); padding:0.75rem; background:var(--background); display:flex; flex-direction:column; gap:0.75rem;">
       <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
         <div>
-          <div style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Coordenadas de siembra (Georreferenciación)</div>
-          <div class="ma-hint" style="margin:0;">Registra Rumbo, Latitud y Longitud con su respectiva dirección cardinal.</div>
+          <div style="font-size:0.75rem; font-weight:700; color:var(--foreground);">Coordenadas de siembra (Georreferenciación GPS Alta Exactitud)</div>
+          <div class="ma-hint" style="margin:0;">Presiona <strong>Medir con GPS</strong> para capturar automáticamente o digita Rumbo, Latitud y Longitud.</div>
         </div>
-        <button type="button" id="${prefix}-btn-gps" class="ma-btn-secondary" style="min-height:1.875rem; padding:0 0.625rem; font-size:0.75rem;">
-          📍 Usar GPS actual
-        </button>
+        <div style="display:flex; align-items:center; gap:0.375rem;">
+          <button type="button" id="${prefix}-btn-gps" class="ma-btn-primary" style="min-height:2rem; padding:0 0.75rem; font-size:0.75rem;">
+            📡 Medir con GPS
+          </button>
+          <button type="button" id="${prefix}-btn-gps-stop" class="ma-btn-secondary" style="display:none; min-height:2rem; padding:0 0.625rem; font-size:0.75rem;">
+            Usar lectura actual
+          </button>
+        </div>
       </div>
+
+      <div id="${prefix}-gps-status" style="${precVal ? 'display:flex;' : 'display:none;'} flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem; padding:0.5rem 0.625rem; border-radius:var(--radius); border:1px solid var(--border); background:var(--card); font-size:0.75rem;">
+        <span id="${prefix}-gps-status-text" style="font-weight:600; color:var(--foreground);">
+          ${precVal ? `✓ Registro GPS guardado · Precisión: ±${Number(precVal).toFixed(1)} m${altVal ? ` · Altitud: ${Number(altVal).toFixed(1)} m` : ''}` : ''}
+        </span>
+        <span id="${prefix}-gps-accuracy-badge" class="ma-badge ${precVal && Number(precVal) <= 10 ? 'ok' : 'neutral'}" style="font-family:var(--font-mono);">
+          ${precVal ? `±${Number(precVal).toFixed(1)} m` : 'GPS'}
+        </span>
+      </div>
+
+      <input type="hidden" id="${prefix}-gps-prec" value="${esc(precVal)}">
+      <input type="hidden" id="${prefix}-gps-alt" value="${esc(altVal)}">
+      <input type="hidden" id="${prefix}-gps-at" value="${medAtVal}">
 
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(12rem, 1fr)); gap:0.625rem;">
         <!-- Bloque 1: Rumbo -->
@@ -108,49 +139,205 @@ function renderCoordenadasBlocks(prefix, ind = {}) {
 
 function bindCoordenadasGps(root, prefix) {
   const btn = root.querySelector(`#${prefix}-btn-gps`);
+  const btnStop = root.querySelector(`#${prefix}-btn-gps-stop`);
+  const statusBox = root.querySelector(`#${prefix}-gps-status`);
+  const statusText = root.querySelector(`#${prefix}-gps-status-text`);
+  const accBadge = root.querySelector(`#${prefix}-gps-accuracy-badge`);
   if (!btn) return;
-  btn.addEventListener('click', () => {
+
+  let watchId = null;
+  let timerId = null;
+  let bestReading = null;
+  let sampleCount = 0;
+  let compassHeading = null;
+  let orientationHandler = null;
+
+  const applyReadingToForm = (reading) => {
+    if (!reading) return;
+    const latInput = root.querySelector(`#${prefix}-lat-val`);
+    const latSel = root.querySelector(`#${prefix}-lat-dir`);
+    const lonInput = root.querySelector(`#${prefix}-lon-val`);
+    const lonSel = root.querySelector(`#${prefix}-lon-dir`);
+    const rumboInput = root.querySelector(`#${prefix}-rumbo-val`);
+    const rumboSel = root.querySelector(`#${prefix}-rumbo-dir`);
+    const precInput = root.querySelector(`#${prefix}-gps-prec`);
+    const altInput = root.querySelector(`#${prefix}-gps-alt`);
+    const atInput = root.querySelector(`#${prefix}-gps-at`);
+
+    if (latInput) latInput.value = Math.abs(reading.latitude).toFixed(6);
+    if (latSel) latSel.value = reading.latitude >= 0 ? 'N' : 'S';
+    if (lonInput) lonInput.value = Math.abs(reading.longitude).toFixed(6);
+    if (lonSel) lonSel.value = reading.longitude < 0 ? 'O' : 'E';
+
+    const effectiveHeading = Number.isFinite(reading.heading) ? reading.heading : compassHeading;
+    if (Number.isFinite(effectiveHeading)) {
+      const deg = Math.round(((effectiveHeading % 360) + 360) % 360);
+      if (rumboInput) rumboInput.value = `${deg}°`;
+      if (rumboSel) rumboSel.value = headingToCardinal(deg);
+    }
+
+    if (precInput) precInput.value = Number.isFinite(reading.accuracy) ? reading.accuracy.toFixed(1) : '';
+    if (altInput) altInput.value = Number.isFinite(reading.altitude) ? reading.altitude.toFixed(1) : '';
+    if (atInput) atInput.value = new Date().toISOString();
+  };
+
+  const stopMeasurement = (finalize = true) => {
+    if (watchId !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    }
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (orientationHandler && typeof window !== 'undefined') {
+      window.removeEventListener('deviceorientationabsolute', orientationHandler);
+      window.removeEventListener('deviceorientation', orientationHandler);
+      orientationHandler = null;
+    }
+    btn.disabled = false;
+    btn.textContent = '📡 Medir con GPS';
+    if (btnStop) btnStop.style.display = 'none';
+
+    if (finalize && bestReading) {
+      applyReadingToForm(bestReading);
+      const acc = Number(bestReading.accuracy || 0);
+      const altTxt = Number.isFinite(bestReading.altitude) ? ` · Altitud: ${bestReading.altitude.toFixed(1)} m` : '';
+      const hdg = Number.isFinite(bestReading.heading) ? bestReading.heading : compassHeading;
+      const hdgTxt = Number.isFinite(hdg) ? ` · Rumbo: ${Math.round(((hdg % 360) + 360) % 360)}° ${headingToCardinal(hdg)}` : '';
+      if (statusText) {
+        statusText.textContent = `✓ Medición GPS aplicada (${sampleCount} muestra${sampleCount === 1 ? '' : 's'})${altTxt}${hdgTxt}`;
+      }
+      if (accBadge) {
+        accBadge.textContent = `±${acc.toFixed(1)} m`;
+        accBadge.className = `ma-badge ${acc <= 10 ? 'ok' : (acc <= 25 ? 'warn' : 'neutral')}`;
+      }
+      notify(`Coordenadas GPS cargadas al formulario (precisión ±${acc.toFixed(1)} m).`);
+    }
+  };
+
+  if (btnStop) {
+    btnStop.addEventListener('click', () => stopMeasurement(true));
+  }
+
+  btn.addEventListener('click', async () => {
     if (!navigator.geolocation) {
       notify('Tu navegador no soporta geolocalización GPS.', 'error');
       return;
     }
-    const orig = btn.textContent;
+    stopMeasurement(false);
+    bestReading = null;
+    sampleCount = 0;
+    compassHeading = null;
+
+    // Intentar leer brújula del dispositivo (móviles/tablets) para Rumbo automático
+    if (typeof window !== 'undefined') {
+      try {
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          await DeviceOrientationEvent.requestPermission().catch(() => {});
+        }
+        orientationHandler = (ev) => {
+          if (typeof ev.webkitCompassHeading === 'number' && Number.isFinite(ev.webkitCompassHeading)) {
+            compassHeading = ev.webkitCompassHeading;
+          } else if (ev.absolute === true && typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
+            compassHeading = (360 - ev.alpha) % 360;
+          }
+        };
+        window.addEventListener('deviceorientationabsolute', orientationHandler);
+        window.addEventListener('deviceorientation', orientationHandler);
+      } catch { /* sin brújula disponible */ }
+    }
+
     btn.disabled = true;
-    btn.textContent = 'Ubicando...';
-    navigator.geolocation.getCurrentPosition(
+    btn.textContent = '📡 Midiendo GPS...';
+    if (btnStop) btnStop.style.display = 'inline-flex';
+    if (statusBox) statusBox.style.display = 'flex';
+    if (statusText) statusText.textContent = 'Calibrando señal satelital de alta exactitud (espera unos segundos)...';
+    if (accBadge) {
+      accBadge.textContent = 'Buscando...';
+      accBadge.className = 'ma-badge neutral';
+    }
+
+    // Límite máximo de calibración: 12 segundos tomando la muestra más exacta
+    timerId = setTimeout(() => {
+      if (bestReading) {
+        stopMeasurement(true);
+      } else {
+        stopMeasurement(false);
+        if (statusText) statusText.textContent = 'No se recibió señal GPS a tiempo. Verifica permisos de ubicación o inténtalo en espacio abierto.';
+        notify('Tiempo agotado esperando señal GPS de alta exactitud.', 'error');
+      }
+    }, 12000);
+
+    watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const lat = pos.coords.latitude;
-        const lon = pos.coords.longitude;
-        const latInput = root.querySelector(`#${prefix}-lat-val`);
-        const latSel = root.querySelector(`#${prefix}-lat-dir`);
-        const lonInput = root.querySelector(`#${prefix}-lon-val`);
-        const lonSel = root.querySelector(`#${prefix}-lon-dir`);
-        if (latInput) latInput.value = Math.abs(lat).toFixed(6);
-        if (latSel) latSel.value = lat >= 0 ? 'N' : 'S';
-        if (lonInput) lonInput.value = Math.abs(lon).toFixed(6);
-        if (lonSel) lonSel.value = lon < 0 ? 'O' : 'E';
-        notify('Coordenadas GPS capturadas correctamente.');
-        btn.disabled = false;
-        btn.textContent = orig;
+        if (!document.body.contains(btn)) {
+          stopMeasurement(false);
+          return;
+        }
+        sampleCount += 1;
+        const c = pos.coords;
+        const reading = {
+          latitude: c.latitude,
+          longitude: c.longitude,
+          accuracy: c.accuracy,
+          altitude: c.altitude,
+          heading: c.heading
+        };
+
+        if (!bestReading || (Number.isFinite(reading.accuracy) && reading.accuracy <= bestReading.accuracy)) {
+          bestReading = reading;
+        }
+
+        // Alimentar el formulario en vivo con la mejor lectura acumulada
+        applyReadingToForm(bestReading);
+
+        const acc = Number(bestReading.accuracy || 0);
+        if (statusText) {
+          statusText.textContent = `Calibrando GPS de alta exactitud · Muestra #${sampleCount} · Mejor precisión: ±${acc.toFixed(1)} m`;
+        }
+        if (accBadge) {
+          accBadge.textContent = `±${acc.toFixed(1)} m`;
+          accBadge.className = `ma-badge ${acc <= 10 ? 'ok' : (acc <= 25 ? 'warn' : 'neutral')}`;
+        }
+
+        // Si ya logramos alta exactitud (<= 6 m y al menos 2 muestras), cerrar automáticamente
+        if (acc > 0 && acc <= 6 && sampleCount >= 2) {
+          stopMeasurement(true);
+        }
       },
       (err) => {
-        notify(`No se pudo obtener ubicación GPS: ${err.message}`, 'error');
-        btn.disabled = false;
-        btn.textContent = orig;
+        stopMeasurement(false);
+        const msg = err.code === 1
+          ? 'Permiso de ubicación denegado. Habilita el GPS para este sitio en el navegador.'
+          : err.code === 2
+            ? 'Señal GPS no disponible. Intenta en un área despejada.'
+            : `No se pudo medir con GPS: ${err.message}`;
+        if (statusText) statusText.textContent = msg;
+        if (accBadge) {
+          accBadge.textContent = 'Error GPS';
+          accBadge.className = 'ma-badge warn';
+        }
+        notify(msg, 'error');
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     );
   });
 }
 
 function readCoordenadasValues(root, prefix) {
+  const precRaw = root.querySelector(`#${prefix}-gps-prec`)?.value.trim() || '';
+  const altRaw = root.querySelector(`#${prefix}-gps-alt`)?.value.trim() || '';
   return {
     rumbo_grados: root.querySelector(`#${prefix}-rumbo-val`)?.value.trim() || '',
     rumbo_direccion: root.querySelector(`#${prefix}-rumbo-dir`)?.value || '',
     latitud: root.querySelector(`#${prefix}-lat-val`)?.value.trim() || '',
     latitud_direccion: root.querySelector(`#${prefix}-lat-dir`)?.value || 'N',
     longitud: root.querySelector(`#${prefix}-lon-val`)?.value.trim() || '',
-    longitud_direccion: root.querySelector(`#${prefix}-lon-dir`)?.value || 'O'
+    longitud_direccion: root.querySelector(`#${prefix}-lon-dir`)?.value || 'O',
+    gps_precision_m: precRaw ? parseFloat(precRaw) : null,
+    gps_altitud_m: altRaw ? parseFloat(altRaw) : null,
+    gps_medido_at: root.querySelector(`#${prefix}-gps-at`)?.value.trim() || null
   };
 }
 const PODAS_TIPOS = ['Formación', 'Sanitaria'];
