@@ -2142,7 +2142,7 @@ function renderDashboardView(container, tenant, data) {
 
 function openEditIndividualDrawer(tenant, ind, especies, onSaved) {
   let pendingPhoto = null;
-  const currentFotoUrl = ind.foto_principal_url ? fileUrl(tenant.id, ind.foto_principal_url) : '';
+  const currentFotoUrl = ind.foto_principal_url ? buildFileUrl(tenant.id, ind.foto_principal_url) : '';
 
   openDrawer({
     id: 'comp-drawer-edit-tree',
