@@ -43,6 +43,24 @@ function headingToCardinal(deg) {
   return dirs[Math.round(norm / 45) % 8];
 }
 
+function compareCodificacionNatural(a, b) {
+  const parse = (val) => {
+    const raw = String(val || '').trim().toUpperCase();
+    const prefixMatch = raw.match(/^[A-ZÁÉÍÓÚÑ]+/);
+    const numMatch = raw.match(/\d+/);
+    return {
+      prefix: prefixMatch ? prefixMatch[0] : '',
+      num: numMatch ? parseInt(numMatch[0], 10) : Number.MAX_SAFE_INTEGER,
+      raw
+    };
+  };
+  const pa = parse(a?.codificacion);
+  const pb = parse(b?.codificacion);
+  if (pa.prefix !== pb.prefix) return pa.prefix.localeCompare(pb.prefix, 'es');
+  if (pa.num !== pb.num) return pa.num - pb.num;
+  return pa.raw.localeCompare(pb.raw, 'es');
+}
+
 function formatCoordenadasResumen(ind) {
   if (!ind) return '';
   const parts = [];
@@ -2122,9 +2140,163 @@ function renderDashboardView(container, tenant, data) {
   const invMount = container.querySelector('#comp-inventory-mount');
   const countBadge = container.querySelector('#comp-inv-count');
 
-  function renderInventoryList() {
+function openEditIndividualDrawer(tenant, ind, especies, onSaved) {
+  let pendingPhoto = null;
+  const currentFotoUrl = ind.foto_principal_url ? fileUrl(tenant.id, ind.foto_principal_url) : '';
+
+  openDrawer({
+    id: 'comp-drawer-edit-tree',
+    title: `Editar individuo · ${ind.codificacion}`,
+    bodyHtml: `
+      <form id="comp-form-edit-tree" class="comp-bitacora-form" style="display:flex; flex-direction:column; gap:1rem;">
+        <div class="ma-form-grid">
+          <div class="ma-field">
+            <label for="et-especie">Especie nativa *</label>
+            <select id="et-especie" required>
+              ${especies.map((e) => `<option value="${esc(e.especie_comun)}" data-sci="${esc(e.especie_cientifica)}" ${e.especie_comun.toLowerCase() === String(ind.especie_comun || '').toLowerCase() ? 'selected' : ''}>${esc(e.especie_comun)} (${esc(e.especie_cientifica)})</option>`).join('')}
+              ${!especies.some((e) => e.especie_comun.toLowerCase() === String(ind.especie_comun || '').toLowerCase()) ? `<option value="${esc(ind.especie_comun)}" data-sci="${esc(ind.especie_cientifica)}" selected>${esc(ind.especie_comun)}</option>` : ''}
+            </select>
+          </div>
+          <div class="ma-field">
+            <label for="et-codigo">Codificación en campo *</label>
+            <input id="et-codigo" type="text" required value="${esc(ind.codificacion)}" placeholder="Ej. HAY-001" style="font-family:var(--font-mono); text-transform:uppercase;">
+          </div>
+        </div>
+
+        <div class="ma-form-grid">
+          <div class="ma-field">
+            <label for="et-cientifica">Nombre científico</label>
+            <input id="et-cientifica" type="text" value="${esc(ind.especie_cientifica || '')}" style="font-style:italic;">
+          </div>
+          <div class="ma-field">
+            <label for="et-fecha">Fecha de siembra *</label>
+            <input id="et-fecha" type="date" required value="${esc(ind.fecha_siembra || todayISO())}">
+          </div>
+        </div>
+
+        <div class="ma-form-grid-3">
+          <div class="ma-field">
+            <label for="et-hini">Altura inicial (cm)</label>
+            <input id="et-hini" type="number" min="0" step="0.5" value="${Number(ind.altura_inicial || 0)}">
+          </div>
+          <div class="ma-field">
+            <label for="et-hact">Altura actual (cm)</label>
+            <input id="et-hact" type="number" min="0" step="0.5" value="${Number(ind.altura_actual || 0)}">
+          </div>
+          <div class="ma-field">
+            <label for="et-estado">Estado fitosanitario</label>
+            <select id="et-estado">
+              ${ESTADOS.map((s) => `<option value="${s.code}" ${s.code === ind.estado_fitosanitario ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        ${renderCoordenadasBlocks('et', ind)}
+
+        <div class="ma-field">
+          <label for="et-obs">Observaciones / ubicación en parcela</label>
+          <textarea id="et-obs" rows="2" placeholder="Ej. Polígono norte, tutor instalado, plateo inicial de 1 m">${esc(ind.observaciones || '')}</textarea>
+        </div>
+
+        <div class="ma-field">
+          <label>Foto principal / de siembra (opcional)</label>
+          ${currentFotoUrl ? `
+            <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:0.5rem;">
+              <img src="${currentFotoUrl}" alt="${esc(ind.codificacion)}" style="width:4rem; height:4rem; object-fit:cover; border-radius:var(--radius); border:1px solid var(--border);">
+              <span class="ma-hint">Foto actual guardada. Sube una nueva imagen solo si deseas reemplazarla.</span>
+            </div>
+          ` : ''}
+          <label class="ma-dropzone" style="display:flex; flex-direction:column; align-items:center; gap:0.375rem;">
+            <span style="color:var(--primary);">${icon('camera', 22)}</span>
+            <span style="font-size:0.8125rem; font-weight:600; color:var(--foreground);">Cambiar o subir foto con cámara</span>
+            <span class="ma-hint" id="et-photo-status">JPG, PNG o WebP · Se optimiza automáticamente para evidencia CAR</span>
+            <input id="et-foto-input" type="file" accept="image/*" capture="environment" class="hidden">
+          </label>
+          <div id="et-photo-preview" style="display:none; margin-top:0.5rem;"></div>
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="ma-btn-secondary" data-close-drawer>Cancelar</button>
+      <button type="submit" form="comp-form-edit-tree" id="et-btn-save" class="ma-btn-primary">Guardar cambios</button>
+    `,
+    onBind(root, close) {
+      const selEsp = root.querySelector('#et-especie');
+      const inpCod = root.querySelector('#et-codigo');
+      const inpSci = root.querySelector('#et-cientifica');
+
+      selEsp.addEventListener('change', () => {
+        const opt = selEsp.selectedOptions[0];
+        if (!opt) return;
+        const sci = opt.getAttribute('data-sci');
+        if (sci) inpSci.value = sci;
+      });
+
+      bindCoordenadasGps(root, 'et');
+
+      root.querySelector('#et-foto-input').addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          pendingPhoto = await compressImageFile(file);
+          root.querySelector('#et-photo-status').textContent = `Nueva imagen lista: ${pendingPhoto.name}`;
+          const prev = root.querySelector('#et-photo-preview');
+          prev.style.display = 'flex';
+          prev.style.alignItems = 'center';
+          prev.style.gap = '0.75rem';
+          prev.innerHTML = `
+            <img src="${pendingPhoto.base64}" alt="Vista previa" style="width:4.5rem; height:4.5rem; object-fit:cover; border-radius:var(--radius); border:1px solid var(--border);">
+            <button type="button" id="et-remove-photo" class="ma-btn-danger-ghost">Quitar foto nueva</button>
+          `;
+          prev.querySelector('#et-remove-photo')?.addEventListener('click', () => {
+            pendingPhoto = null;
+            prev.style.display = 'none';
+            prev.innerHTML = '';
+            root.querySelector('#et-photo-status').textContent = 'JPG, PNG o WebP · Se optimiza automáticamente para evidencia CAR';
+          });
+        } catch (err) {
+          notify(err.message, 'error');
+        }
+      });
+
+      root.querySelector('#comp-form-edit-tree').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = root.querySelector('#et-btn-save');
+        btn.disabled = true;
+        btn.textContent = 'Guardando...';
+        try {
+          await apiFetch(tenant.id, `/compensacion/individuos/${encodeURIComponent(ind.id)}`, {
+            method: 'PUT',
+            body: {
+              codificacion: inpCod.value.trim().toUpperCase(),
+              especie_comun: selEsp.value,
+              especie_cientifica: inpSci.value.trim(),
+              fecha_siembra: root.querySelector('#et-fecha').value,
+              altura_inicial: parseFloat(root.querySelector('#et-hini').value || '0') || 0,
+              altura_actual: parseFloat(root.querySelector('#et-hact').value || '0') || 0,
+              estado_fitosanitario: root.querySelector('#et-estado').value,
+              ...readCoordenadasValues(root, 'et'),
+              observaciones: root.querySelector('#et-obs').value.trim(),
+              foto_principal_base64: pendingPhoto?.base64 || null,
+              foto_principal_name: pendingPhoto?.name || null
+            }
+          });
+          notify(`Individuo ${inpCod.value.trim().toUpperCase()} actualizado correctamente.`);
+          close();
+          onSaved();
+        } catch (err) {
+          notify(err.message, 'error');
+          btn.disabled = false;
+          btn.textContent = 'Guardar cambios';
+        }
+      });
+    }
+  });
+}
+
+function renderInventoryList() {
     const all = data.individuos || [];
-    const list = applyFilters(all);
+    const list = applyFilters(all).slice().sort(compareCodificacionNatural);
     if (countBadge) {
       countBadge.textContent = list.length === all.length
         ? `${fmtInt(all.length)} individuos`
@@ -2172,7 +2344,7 @@ function renderDashboardView(container, tenant, data) {
               <th>Estado fitosanitario</th>
               <th>Último mantenimiento</th>
               <th class="num">Altura actual</th>
-              <th style="text-align:right;">Bitácora</th>
+              <th style="text-align:right;">Acciones</th>
             </tr>
           </thead>
           <tbody>
@@ -2204,9 +2376,14 @@ function renderDashboardView(container, tenant, data) {
                     ${delta !== 0 ? `<div class="ma-hint" style="color:${delta > 0 ? 'var(--ok-fg)' : 'var(--warn-fg)'};">${delta > 0 ? '+' : ''}${fmtNum(delta, 1)} cm</div>` : ''}
                   </td>
                   <td style="text-align:right;">
-                    <button type="button" class="ma-btn-secondary" style="min-height:2rem; padding:0 0.75rem; font-size:0.75rem;" data-open-bit="${esc(ind.id)}">
-                      ${icon('book', 14)} Ver Bitácora
-                    </button>
+                    <div style="display:inline-flex; align-items:center; gap:0.375rem;">
+                      <button type="button" class="ma-btn-secondary" style="min-height:2rem; padding:0 0.625rem; font-size:0.75rem;" data-edit-ind="${esc(ind.id)}">
+                        ✏️ Editar
+                      </button>
+                      <button type="button" class="ma-btn-secondary" style="min-height:2rem; padding:0 0.75rem; font-size:0.75rem;" data-open-bit="${esc(ind.id)}">
+                        ${icon('book', 14)} Ver Bitácora
+                      </button>
+                    </div>
                   </td>
                 </tr>
               `;
@@ -2233,13 +2410,25 @@ function renderDashboardView(container, tenant, data) {
               <div>Bitácora: <strong>${ind.total_registros} reg · ${ind.total_fotos} fotos</strong></div>
               ${formatCoordenadasResumen(ind) ? `<div style="grid-column:1 / -1; font-family:var(--font-mono); font-size:0.7rem;">📍 ${esc(formatCoordenadasResumen(ind))}</div>` : ''}
             </div>
-            <button type="button" class="ma-btn-primary" style="width:100%; min-height:2.625rem;" data-open-bit="${esc(ind.id)}">
-              ${icon('book', 15)} Ver Bitácora
-            </button>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem;">
+              <button type="button" class="ma-btn-secondary" style="width:100%; min-height:2.625rem;" data-edit-ind="${esc(ind.id)}">
+                ✏️ Editar
+              </button>
+              <button type="button" class="ma-btn-primary" style="width:100%; min-height:2.625rem;" data-open-bit="${esc(ind.id)}">
+                ${icon('book', 15)} Ver Bitácora
+              </button>
+            </div>
           </div>
         `).join('')}
       </div>
     `;
+
+    invMount.querySelectorAll('[data-edit-ind]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const indObj = all.find((x) => x.id === btn.getAttribute('data-edit-ind'));
+        if (indObj) openEditIndividualDrawer(tenant, indObj, especies, reloadAll);
+      });
+    });
 
     invMount.querySelectorAll('[data-open-bit]').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -394,7 +394,13 @@ module MineroAmbientalAPI
         'total_registros' => entries.size,
         'total_fotos' => photo_count
       )
-    end.sort_by { |i| i['codificacion'].to_s.downcase }
+    end.sort_by do |i|
+      raw = i['codificacion'].to_s.strip.upcase
+      prefix = raw[/\A[A-ZÁÉÍÓÚÑ]+/] || ''
+      num_match = raw[/\d+/]
+      num = num_match ? num_match.to_i : 999_999_999
+      [prefix, num, raw]
+    end
 
     total_sembrados = enriched_ind.size
     meta_total = especies.sum { |e| e['meta_individuos'].to_i }
