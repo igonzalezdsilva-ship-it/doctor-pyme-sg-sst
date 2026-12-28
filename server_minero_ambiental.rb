@@ -245,7 +245,8 @@ module MineroAmbientalAPI
     { waste_name: 'Residuos de pintura', respel_code: 'Y12 - Residuos de tintas, colorantes, pigmentos, pinturas y lacas', default_unit_label: 'Canecas' },
     { waste_name: 'EPP Contaminados', respel_code: 'Y9 / A4130 - Elementos de protección personal contaminados con sustancias peligrosas', default_unit_label: 'Bolsas' },
     { waste_name: 'Sólidos', respel_code: 'Y9 / A4060 - Residuos sólidos contaminados con sustancias peligrosas', default_unit_label: 'Bolsas' },
-    { waste_name: 'Envases', respel_code: 'A4130 - Envases y contenedores contaminados con residuos peligrosos', default_unit_label: 'Unidades' }
+    { waste_name: 'Envases', respel_code: 'A4130 - Envases y contenedores contaminados con residuos peligrosos', default_unit_label: 'Unidades' },
+    { waste_name: 'Filtro de aire', respel_code: 'Y9 / Y8 - Filtros de aire contaminados con hidrocarburos o sustancias peligrosas', default_unit_label: 'Filtros' }
   ].freeze
 
   MINERO_MUTEX = defined?(DoctorPyme::Persistence::DB_MUTEX) ? DoctorPyme::Persistence::DB_MUTEX : Mutex.new
