@@ -6,6 +6,7 @@
 import { store } from '../store.js';
 import { auth } from '../auth.js';
 import { validateFileClient, optimizeImageClient, readFileAsDataUrl, showOptimizationFeedback } from '../services/fileOptimizer.js';
+import { openRespelSgaLabelModal } from './respelSgaLabel.js';
 
 const MONTHS = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const MONTHS_FULL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -1779,7 +1780,8 @@ export async function renderMineroRespel(container) {
                       </span>
                       ${r.certificate_s3_key ? `<div><a href="${getApiBase(tenant.id)}/files?key=${encodeURIComponent(r.certificate_s3_key)}" target="_blank" style="font-size:0.75rem; color:var(--primary); font-weight:600;">Ver certificado</a></div>` : ''}
                     </td>
-                    <td class="num">
+                    <td class="num" style="white-space:nowrap;">
+                      <button type="button" class="ma-btn-secondary" style="min-height:1.875rem; padding:0 0.5rem; font-size:0.75rem; border-color:var(--primary); color:var(--primary);" data-label-respel="${esc(r.id)}" title="Generar ficha y etiqueta SGA para pegar en bolsa">Etiqueta SGA</button>
                       <button type="button" class="ma-btn-secondary" style="min-height:1.875rem; padding:0 0.5rem; font-size:0.75rem;" data-edit-respel="${esc(r.id)}">Editar</button>
                       <button type="button" class="ma-btn-danger-ghost" data-del-respel="${esc(r.id)}">Eliminar</button>
                     </td>
@@ -2034,6 +2036,7 @@ export async function renderMineroRespel(container) {
         `,
         footerHtml: `
           <button type="button" class="ma-btn-secondary" data-close-drawer>Cancelar</button>
+          <button type="button" id="ma-save-respel-label" class="ma-btn-secondary" style="border-color:var(--primary); color:var(--primary);">Guardar y Etiqueta SGA</button>
           <button type="button" id="ma-save-respel" class="ma-btn-primary">${existingRec ? 'Guardar Cambios' : 'Registrar Residuo'}</button>
         `,
         onBind(backdrop, close) {
@@ -2084,7 +2087,7 @@ export async function renderMineroRespel(container) {
             }
           });
 
-          backdrop.querySelector('#ma-save-respel').addEventListener('click', async () => {
+          const saveRespelRecord = async (openLabelAfter = false) => {
             const errEl = backdrop.querySelector('#resp-error');
             errEl.style.display = 'none';
             const sdate = backdrop.querySelector('#resp-date').value;
@@ -2114,13 +2117,20 @@ export async function renderMineroRespel(container) {
                 certificate_base64: certB64,
                 certificate_file_name: certFile?.name || null
               };
+              let savedResp;
               if (existingRec) {
-                await apiFetch(tenant.id, `/${year}/respel/records/${existingRec.id}`, { method: 'PUT', body: payload });
+                savedResp = await apiFetch(tenant.id, `/${year}/respel/records/${existingRec.id}`, { method: 'PUT', body: payload });
                 notify('Registro RESPEL actualizado.');
               } else {
-                await apiFetch(tenant.id, `/${year}/respel/records`, { method: 'POST', body: payload });
+                savedResp = await apiFetch(tenant.id, `/${year}/respel/records`, { method: 'POST', body: payload });
                 notify('Residuo peligroso registrado en servidor.');
               }
+              const catItem = localCatalog.find((c) => c.id === catSel.value) || null;
+              const savedRec = {
+                ...(savedResp?.record || payload),
+                waste_name: catItem?.waste_name || existingRec?.waste_name || 'Residuo Peligroso',
+                respel_code: catItem?.respel_code || existingRec?.respel_code || ''
+              };
               close();
               // Si la fecha pertenece a otro mes/año, mover automáticamente a ese periodo
               const matchDate = sdate.match(/^(\d{4})-(\d{2})-/);
@@ -2128,17 +2138,31 @@ export async function renderMineroRespel(container) {
                 state.year = parseInt(matchDate[1], 10);
                 state.month = parseInt(matchDate[2], 10);
               }
-              renderMineroRespel(container);
+              await renderMineroRespel(container);
+              if (openLabelAfter) {
+                openRespelSgaLabelModal({ record: savedRec, tenant, catalogItem: catItem });
+              }
             } catch (err) {
               errEl.textContent = err.message;
               errEl.style.display = 'block';
             }
-          });
+          };
+
+          backdrop.querySelector('#ma-save-respel').addEventListener('click', () => saveRespelRecord(false));
+          backdrop.querySelector('#ma-save-respel-label').addEventListener('click', () => saveRespelRecord(true));
         }
       });
     };
 
     container.querySelector('#ma-btn-new-respel').addEventListener('click', () => openRespelForm(null));
+    container.querySelectorAll('[data-label-respel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = data.records.find((r) => r.id === btn.getAttribute('data-label-respel'));
+        if (!rec) return;
+        const catItem = data.catalog.find((c) => c.id === rec.waste_catalog_id) || null;
+        openRespelSgaLabelModal({ record: rec, tenant, catalogItem: catItem });
+      });
+    });
     container.querySelectorAll('[data-edit-respel]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rec = data.records.find((r) => r.id === btn.getAttribute('data-edit-respel'));
