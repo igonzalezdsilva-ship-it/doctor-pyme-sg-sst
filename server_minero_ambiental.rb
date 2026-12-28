@@ -242,7 +242,10 @@ module MineroAmbientalAPI
     { waste_name: 'Material con HC', respel_code: 'Y9 - Estopas, trapos y materiales contaminados con hidrocarburos', default_unit_label: 'Bolsas' },
     { waste_name: 'Tierra con HC', respel_code: 'Y9 - Suelo/tierra contaminada con hidrocarburos', default_unit_label: 'Canecas' },
     { waste_name: 'Baterías', respel_code: 'Y31 / A1160 - Baterías plomo-ácido / pilas', default_unit_label: 'Unidades' },
-    { waste_name: 'Residuos de pintura', respel_code: 'Y12 - Residuos de tintas, colorantes, pigmentos, pinturas y lacas', default_unit_label: 'Canecas' }
+    { waste_name: 'Residuos de pintura', respel_code: 'Y12 - Residuos de tintas, colorantes, pigmentos, pinturas y lacas', default_unit_label: 'Canecas' },
+    { waste_name: 'EPP Contaminados', respel_code: 'Y9 / A4130 - Elementos de protección personal contaminados con sustancias peligrosas', default_unit_label: 'Bolsas' },
+    { waste_name: 'Sólidos', respel_code: 'Y9 / A4060 - Residuos sólidos contaminados con sustancias peligrosas', default_unit_label: 'Bolsas' },
+    { waste_name: 'Envases', respel_code: 'A4130 - Envases y contenedores contaminados con residuos peligrosos', default_unit_label: 'Unidades' }
   ].freeze
 
   MINERO_MUTEX = defined?(DoctorPyme::Persistence::DB_MUTEX) ? DoctorPyme::Persistence::DB_MUTEX : Mutex.new
