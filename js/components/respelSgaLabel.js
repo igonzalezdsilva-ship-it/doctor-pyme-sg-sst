@@ -319,6 +319,25 @@ export function getRespelSgaProfile(wasteName = '', respelCode = '') {
     };
   }
 
+  if (n.includes('raee') || n.includes('electric') || n.includes('electronic') || c.includes('A1180')) {
+    return {
+      signalWord: 'PELIGRO',
+      signalLevel: 'danger',
+      pictograms: ['GHS07', 'GHS08', 'GHS09'],
+      cretip: 'Tóxico (Metales pesados) · Ecotóxico',
+      hStatements: [
+        'H373: Residuos de Aparatos Eléctricos y Electrónicos (RAEE); contienen metales pesados y componentes peligrosos.',
+        'H411: Tóxico para los organismos acuáticos, con efectos nocivos duraderos si se liberan sustancias.'
+      ],
+      pStatements: [
+        'No desarmar, golpear ni mezclar con residuos ordinarios (Ley 1672 de 2013).',
+        'P280: Usar guantes de protección al manipular carcasas rotas o pantallas.',
+        'P501: Almacenar en zona seca bajo techo y entregar a gestor autorizado o programa posconsumo RAEE.'
+      ],
+      containerNote: 'Almacenar bajo techo en estiba o contenedor seco, evitando golpes o ruptura de componentes.'
+    };
+  }
+
   if (n.includes('solido')) {
     return {
       signalWord: 'ATENCIÓN',
